@@ -152,3 +152,26 @@ TEST(RetryDrainQueue, SweepExpiredLeavesFreshEntriesAlone) {
 
   EXPECT_EQ(queue.due_entries(approx_enqueue_time + 600ms).size(), 1u);
 }
+
+// The caller keeps data per retry (the one-shot TSN containers of that
+// version), so it must learn which entries are dropped at capacity...
+TEST(RetryDrainQueue, EnqueueReportsWhetherTheEntryIsQueued) {
+  retry_drain_queue queue(30s, 1, 3, 500ms);
+
+  EXPECT_TRUE(queue.enqueue("assoc-1", 1));
+  EXPECT_TRUE(queue.enqueue("assoc-1", 1)) << "already queued";
+  EXPECT_FALSE(queue.enqueue("assoc-2", 1)) << "dropped at capacity";
+}
+
+// ...and which ones the TTL sweep evicts.
+TEST(RetryDrainQueue, SweepExpiredReturnsTheEvictedEntries) {
+  retry_drain_queue queue(1s, 100, 3, 500ms);
+  const auto t0 = std::chrono::steady_clock::now();
+  queue.enqueue("assoc-1", 7);
+
+  EXPECT_TRUE(queue.sweep_expired(t0).empty());
+  const auto evicted = queue.sweep_expired(t0 + 5s);
+  ASSERT_EQ(evicted.size(), 1u);
+  EXPECT_EQ(evicted[0].first, "assoc-1");
+  EXPECT_EQ(evicted[0].second, 7u);
+}

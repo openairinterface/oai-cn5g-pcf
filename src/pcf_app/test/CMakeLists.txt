@@ -48,6 +48,9 @@ add_executable(${NF_TARGET}
   test_sm_policy_association_index.cpp
   test_bytes.cpp
   test_tsn_binding.cpp
+  test_tsn_policy.cpp
+  test_tsn_containers.cpp
+  test_supported_features.cpp
   test_sm_policy_create.cpp
   test_event_connections.cpp
 )
