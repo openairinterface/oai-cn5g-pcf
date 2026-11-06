@@ -9,6 +9,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include "SmPolicyContextData.h"
 #include "guarded.hpp"
@@ -68,6 +69,16 @@ class association_index {
    * associations match, the most recently indexed one is returned.
    */
   [[nodiscard]] std::optional<std::string> find(
+      const std::optional<std::string>& ipv4,
+      const std::optional<std::string>& supi,
+      const std::optional<std::string>& dnn) const;
+
+  /**
+   * Finds every association whose keys match every provided (non-empty)
+   * parameter, selected as in find(), oldest indexed first. Session binding
+   * uses it to require one and only one match [TS 29.513 §6.2].
+   */
+  [[nodiscard]] std::vector<std::string> find_matching(
       const std::optional<std::string>& ipv4,
       const std::optional<std::string>& supi,
       const std::optional<std::string>& dnn) const;

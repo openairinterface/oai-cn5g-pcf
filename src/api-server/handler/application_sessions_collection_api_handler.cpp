@@ -71,8 +71,7 @@ api_response application_sessions_collection_api_handler::post_app_sessions(
     // §5.8).
     AppSessionContext created = app_session_context;
     created.setAscRespData(
-        oai::pcf::app::pcf_policy_authorization::build_response_data(
-            created.getAscReqData()));
+        m_pa_service->build_response_data(created.getAscReqData()));
     to_json(json_data, created);
     response.headers.add<Pistache::Http::Header::Location>(location);
     Logger::pcf_app().debug(

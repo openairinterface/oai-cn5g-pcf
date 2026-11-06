@@ -101,9 +101,32 @@ class policy_config : public config_type {
   [[nodiscard]] const std::string& get_qos_reference_path() const;
 };
 
+/**
+ * @brief Optional PCF features (config view).
+ *
+ * Parses the `pcf.support_features` YAML block. Every feature is off unless
+ * set to yes.
+ */
+class pcf_support_features : public config_type {
+ private:
+  option_config_value m_time_sensitive_networking;
+
+ public:
+  pcf_support_features();
+
+  void from_yaml(const YAML::Node& node) override;
+
+  [[nodiscard]] std::string to_string(const std::string& indent) const override;
+
+  // Feature TimeSensitiveNetworking (off by default): TSN AF requests are
+  // accepted and bound through sm_policy::bind_by_dstt_mac().
+  [[nodiscard]] bool time_sensitive_networking() const;
+};
+
 class pcf_config_type : public nf {
  private:
   option_config_value m_enable_policy_provisioning_api;
+  pcf_support_features m_support_features;
   policy_config m_policy_config;
   qos_authorization_config m_qos_authorization_config;
   notify_failure_recovery_config m_notify_failure_recovery_config;
@@ -121,6 +144,7 @@ class pcf_config_type : public nf {
   void validate() override;
 
   [[nodiscard]] bool enable_policy_provisioning_api() const;
+  [[nodiscard]] const pcf_support_features& get_support_features() const;
   [[nodiscard]] const policy_config& get_policy_config() const;
   [[nodiscard]] const qos_authorization_config& get_qos_authorization_config()
       const;

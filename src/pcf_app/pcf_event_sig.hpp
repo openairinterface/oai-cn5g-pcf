@@ -8,6 +8,7 @@
 #include <boost/signals2.hpp>
 #include <cstdint>
 #include <string>
+#include "AppSessionContextReqData.h"
 #include "SmPolicyDecision.h"
 #include "sm_policy_delta.hpp"
 #include "sm_policy/smf_notify_outcome.hpp"
@@ -55,6 +56,19 @@ typedef bs2::signal_type<
         const std::optional<std::string>&, std::optional<std::string>&,
         oai::_3gpp::model::SmPolicyDecision&, std::uint64_t&),
     bs2::keywords::mutex_type<bs2::dummy_mutex>>::type sm_session_binding_sig_t;
+
+// Signal for sm_policy_control to perform session binding of a TSN AF request
+// by the DS-TT port MAC address in "ueMac" [TS 29.513 §6.2 a)]. Takes the
+// whole request, from which the binding reads "ueMac", "supi" and "dnn";
+// out-params as sm_session_binding_sig_t. (request in; assoc_id, decision,
+// version out.)
+typedef bs2::signal_type<
+    void(
+        const oai::_3gpp::model::AppSessionContextReqData&,
+        std::optional<std::string>&, oai::_3gpp::model::SmPolicyDecision&,
+        std::uint64_t&),
+    bs2::keywords::mutex_type<bs2::dummy_mutex>>::type
+    sm_dstt_mac_binding_sig_t;
 
 // Signal for sm_policy_control to commit a policy decision change (CAS only
 // -- no notify, no persist-triggered signal).
@@ -122,7 +136,7 @@ typedef bs2::signal_type<
     sm_get_association_decision_sig_t;
 
 // NOTE: cross-service QoS ans SFC coordination between Policy Authorization and
-// SM Policy Control needs no signals of its own beyond the five above.
+// SM Policy Control needs no signals of its own beyond the six above.
 
 // TODO [QOS-SUB] AF notification signal types (Phase 3) [TS 29.514 §4.2.5]:
 // QoS status (§4.2.5.4), PDU session events (§4.2.5.22), policy/resource

@@ -33,13 +33,15 @@ class policy_auth_context {
       std::shared_ptr<app_session_storage> app_sessions,
       std::shared_ptr<qos_reference_store> qos_references,
       operator_qos_policy qos_authorization_policy           = {},
-      notify_failure_recovery_policy notify_failure_recovery = {})
+      notify_failure_recovery_policy notify_failure_recovery = {},
+      bool time_sensitive_networking                         = false)
       : m_app_sessions(std::move(app_sessions)),
         m_qos_references(std::move(qos_references)),
         m_qos_authorization_policy(std::move(qos_authorization_policy)),
         m_pending_rollback_tracker(
             notify_failure_recovery.rollback_tracker_ttl,
-            notify_failure_recovery.rollback_tracker_max_entries) {}
+            notify_failure_recovery.rollback_tracker_max_entries),
+        m_time_sensitive_networking(time_sensitive_networking) {}
 
   // Mutable runtime working set of app-sessions (+ binding index, id-gen).
   [[nodiscard]] app_session_storage& app_sessions() const {
@@ -66,11 +68,19 @@ class policy_auth_context {
     return m_pending_rollback_tracker;
   }
 
+  // `pcf.support_features.time_sensitive_networking`: TSN AF requests
+  // (feature 18 TimeSensitiveNetworking) are accepted and bound by DS-TT MAC
+  // address through sm_policy::bind_by_dstt_mac(). Off: as without TSN.
+  [[nodiscard]] bool time_sensitive_networking() const {
+    return m_time_sensitive_networking;
+  }
+
  private:
   std::shared_ptr<app_session_storage> m_app_sessions;
   std::shared_ptr<qos_reference_store> m_qos_references;
   operator_qos_policy m_qos_authorization_policy;
   mutable pending_rollback_tracker m_pending_rollback_tracker;
+  bool m_time_sensitive_networking;
 };
 
 }  // namespace oai::pcf::app::policy_auth

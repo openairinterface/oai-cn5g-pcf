@@ -91,8 +91,8 @@ pcf_app::pcf_app(pcf_event& ev) : m_event_sub(ev) {
 
   // Aggregate the Policy Authorization stores into a single injected context.
   m_policy_auth_context = std::make_shared<policy_auth::policy_auth_context>(
-      app_sessions, qos_ref_store, qos_auth_policy,
-      notify_failure_recovery_pol);
+      app_sessions, qos_ref_store, qos_auth_policy, notify_failure_recovery_pol,
+      pcf_cfg->time_sensitive_networking());
 
   m_pcf_policy_authorization_service =
       std::make_shared<pcf_policy_authorization>(m_policy_auth_context, ev);

@@ -10,9 +10,11 @@
 #include <unordered_map>
 #include <optional>
 
+#include "AppSessionContextReqData.h"
 #include "SmPolicyDecision.h"
 #include "SmPolicyContextData.h"
 #include "policy_decision.hpp"
+#include "tsn_binding.hpp"
 
 namespace oai::pcf::app::sm_policy {
 
@@ -76,6 +78,15 @@ class policy_storage {
       const std::optional<std::string>& ipv4,
       const std::optional<std::string>& supi,
       const std::optional<std::string>& dnn) = 0;
+
+  /**
+   * Session binding of a TSN AF request by the DS-TT port MAC address in
+   * "ueMac" [TS 29.513 §6.2 a), TS 29.514 §4.2.2.2].
+   *
+   * @return the association bound to, set only if exactly one matches
+   */
+  virtual dstt_mac_binding find_association_by_dstt_mac(
+      const oai::_3gpp::model::AppSessionContextReqData& request) = 0;
 };
 
 }  // namespace oai::pcf::app::sm_policy

@@ -172,3 +172,12 @@ std::shared_ptr<std::string> policy_storage_db::find_association(
   Logger::pcf_app().debug("Not implemented: Finding association in DB");
   return NULL;
 }
+
+dstt_mac_binding policy_storage_db::find_association_by_dstt_mac(
+    const oai::_3gpp::model::AppSessionContextReqData&) {
+  // The DB storage does not index associations (find_association() above), so
+  // no SM policy association is found to bind to.
+  Logger::pcf_app().debug(
+      "Not implemented: Finding association by DS-TT MAC address in DB");
+  return {};
+}

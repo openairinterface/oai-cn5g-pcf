@@ -15,6 +15,7 @@
 #include "policy_auth/af_notify.hpp"
 #include "policy_auth/app_session.hpp"
 #include "policy_auth/decision_applier.hpp"
+#include "policy_auth/tsn_request.hpp"
 
 #include "AppSessionContextRespData.h"
 
@@ -40,23 +41,29 @@ namespace {
 // exhaustion surfaces as an error the AF can retry.
 constexpr int kMaxApplyRetries = 3;
 
+// A 3GPP SupportedFeatures hex string as a bitmask [TS 29.571 §5.2.2].
+unsigned long long parse_supported_features(const std::string& supp_feat) {
+  unsigned long long features = 0;
+  try {
+    if (!supp_feat.empty())
+      features = std::stoull(supp_feat, nullptr, /*base=*/16);
+  } catch (const std::exception&) {
+    features = 0;  // unparseable / out of range -> negotiate no features
+  }
+  return features;
+}
+
 // Bitwise intersection of the AF's supported features with the PCF's, formatted
 // as a 3GPP SupportedFeatures hex string [TS 29.500 §6.6.2, TS 29.571 §5.2.2].
-// Phase 1: the PCF advertises no optional Npcf_PolicyAuthorization features, so
-// the negotiated set is empty ("0"). When the PCF starts supporting a feature,
-// set the corresponding bit(s) in kPcfSupportedFeatures.
-std::string negotiate_supported_features(const std::string& af_supp_feat) {
-  static constexpr unsigned long long kPcfSupportedFeatures = 0x0ULL;
-  unsigned long long af                                     = 0;
-  try {
-    if (!af_supp_feat.empty())
-      af = std::stoull(af_supp_feat, nullptr, /*base=*/16);
-  } catch (const std::exception&) {
-    af = 0;  // unparseable / out of range -> negotiate no features
-  }
+// The PCF's set is supported_features(): "20000" (feature 18) with
+// pcf.support_features.time_sensitive_networking, else empty ("0").
+std::string negotiate_supported_features(
+    const std::string& af_supp_feat,
+    unsigned long long pcf_supported_features) {
   std::stringstream ss;
-  ss << std::hex << std::nouppercase << (af & kPcfSupportedFeatures);
-  return ss.str();  // "0" today
+  ss << std::hex << std::nouppercase
+     << (parse_supported_features(af_supp_feat) & pcf_supported_features);
+  return ss.str();
 }
 }  // namespace
 
@@ -249,11 +256,33 @@ status_code pcf_policy_authorization::post_app_sessions_handler(
     return status_code::BAD_REQUEST;
   }
 
+  // A TSN AF request [TS 29.514 §4.2.2.24, §4.2.2.25] is validated before
+  // binding, so a refused one reaches no PDU session.
+  bool tsn_negotiated = false;
+  if (m_context->time_sensitive_networking()) {
+    tsn_negotiated =
+        (parse_supported_features(reqContext.getSuppFeat()) &
+         supported_features() & kFeatureTimeSensitiveNetworking) != 0;
+    std::string reason;
+    const handler_result tsn =
+        validate_tsn_request(reqContext, tsn_negotiated, reason);
+    if (tsn.problem_details.has_value()) {
+      Logger::pcf_app().info("[TSN]: refused app-session: %s", reason.c_str());
+      problem_details = tsn.problem_details.value();
+      return tsn.status.value();
+    }
+  }
+
+  // Under TimeSensitiveNetworking "ueMac" is the DS-TT port MAC address, which
+  // binding compares with the SMF's [TS 29.513 §6.2 a), TS 29.514 §4.2.2.2].
+  const bool binds_by_dstt_mac =
+      !has_ue_ipv4 && tsn_negotiated && reqContext.ueMacIsSet();
+
   // IPv6 prefix and MAC binding are not indexed yet: without an IPv4 address
   // the UE address the AF sent cannot be compared, so binding on SUPI/DNN
   // alone could select another PDU session of the UE. Reject instead
   // [TS 29.513 §6.2].
-  if (!has_ue_ipv4) {
+  if (!has_ue_ipv4 && !binds_by_dstt_mac) {
     Logger::pcf_app().info(
         "Session binding by UE IPv6 address or MAC address is not supported");
     problem_details = "PDU_SESSION_NOT_AVAILABLE";
@@ -262,9 +291,14 @@ status_code pcf_policy_authorization::post_app_sessions_handler(
 
   try {
     // Perform session binding (returns the association's decision + version).
-    m_event_sub.sm_session_binding(
-        reqContext.getUeIpv4(), reqContext.getSupi(), reqContext.getDnn(),
-        association_id, current_decision, bound_version);
+    if (binds_by_dstt_mac) {
+      m_event_sub.sm_dstt_mac_binding(
+          reqContext, association_id, current_decision, bound_version);
+    } else {
+      m_event_sub.sm_session_binding(
+          reqContext.getUeIpv4(), reqContext.getSupi(), reqContext.getDnn(),
+          association_id, current_decision, bound_version);
+    }
   } catch (const std::exception& e) {
     Logger::pcf_app().info(e.what());
     problem_details = "PDU_SESSION_NOT_AVAILABLE";
@@ -600,12 +634,20 @@ policy_auth::status_code pcf_policy_authorization::get_app_session_handler(
 //------------------------------------------------------------------------------
 oai::_3gpp::model::AppSessionContextRespData
 pcf_policy_authorization::build_response_data(
-    const oai::_3gpp::model::AppSessionContextReqData& req) {
+    const oai::_3gpp::model::AppSessionContextReqData& req) const {
   AppSessionContextRespData resp;
   // Negotiate supported features against the AF request (suppFeat is mandatory
   // in the request) [TS 29.514 §4.2.2.2, §5.8].
-  resp.setSuppFeat(negotiate_supported_features(req.getSuppFeat()));
+  resp.setSuppFeat(
+      negotiate_supported_features(req.getSuppFeat(), supported_features()));
   return resp;
+}
+
+//------------------------------------------------------------------------------
+unsigned long long pcf_policy_authorization::supported_features() const {
+  return m_context->time_sensitive_networking() ?
+             kFeatureTimeSensitiveNetworking :
+             0ULL;
 }
 
 //------------------------------------------------------------------------------

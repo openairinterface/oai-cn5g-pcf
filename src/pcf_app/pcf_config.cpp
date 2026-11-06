@@ -53,3 +53,9 @@ bool oai::config::pcf::pcf_config::use_db_policy_storage() const {
   return std::dynamic_pointer_cast<pcf_config_type>(get_local())
       ->enable_policy_provisioning_api();
 }
+
+bool oai::config::pcf::pcf_config::time_sensitive_networking() const {
+  return std::dynamic_pointer_cast<pcf_config_type>(get_local())
+      ->get_support_features()
+      .time_sensitive_networking();
+}

@@ -152,6 +152,11 @@ std::shared_ptr<std::string> policy_storage_yaml::find_association(
   return found ? std::make_shared<std::string>(*found) : nullptr;
 }
 
+dstt_mac_binding policy_storage_yaml::find_association_by_dstt_mac(
+    const oai::_3gpp::model::AppSessionContextReqData& request) {
+  return bind_by_dstt_mac(request, m_associations);
+}
+
 std::string policy_storage_yaml::to_string() const {
   std::shared_lock supi_lock(m_supi_policy_decisions_mutex);
   std::shared_lock dnn_lock(m_dnn_policy_decisions_mutex);

@@ -4,6 +4,9 @@
 
 #include "association_index.hpp"
 
+#include <algorithm>
+#include <utility>
+
 using namespace oai::pcf::app::sm_policy;
 
 namespace {
@@ -68,6 +71,16 @@ std::optional<std::string> association_index::find(
     const std::optional<std::string>& ipv4,
     const std::optional<std::string>& supi,
     const std::optional<std::string>& dnn) const {
+  // The most recently indexed match.
+  std::vector<std::string> matching = find_matching(ipv4, supi, dnn);
+  if (matching.empty()) return std::nullopt;
+  return matching.back();
+}
+
+std::vector<std::string> association_index::find_matching(
+    const std::optional<std::string>& ipv4,
+    const std::optional<std::string>& supi,
+    const std::optional<std::string>& dnn) const {
   const std::string want_ipv4 = provided(ipv4);
   const std::string want_supi = provided(supi);
   const std::string want_dnn  = provided(dnn);
@@ -83,11 +96,11 @@ std::optional<std::string> association_index::find(
     by_key = &s->by_supi;
     key    = &want_supi;
   } else {
-    return std::nullopt;
+    return {};
   }
 
   auto candidates = by_key->find(*key);
-  if (candidates == by_key->end()) return std::nullopt;
+  if (candidates == by_key->end()) return {};
 
   const auto matches = [&](const binding_keys& k) {
     return (want_ipv4.empty() || k.ipv4 == want_ipv4) &&
@@ -95,15 +108,15 @@ std::optional<std::string> association_index::find(
            (want_dnn.empty() || k.dnn == want_dnn);
   };
 
-  std::optional<std::string> best;
-  std::uint64_t best_sequence = 0;
+  std::vector<std::pair<std::uint64_t, std::string>> found;
   for (const auto& id : candidates->second) {
     const record& r = s->records.at(id);
-    if (!matches(r.keys)) continue;
-    if (!best || r.sequence > best_sequence) {
-      best          = id;
-      best_sequence = r.sequence;
-    }
+    if (matches(r.keys)) found.emplace_back(r.sequence, id);
   }
-  return best;
+  std::sort(found.begin(), found.end());
+
+  std::vector<std::string> ids;
+  ids.reserve(found.size());
+  for (auto& entry : found) ids.push_back(std::move(entry.second));
+  return ids;
 }

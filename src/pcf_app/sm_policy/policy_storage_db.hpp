@@ -51,6 +51,9 @@ class policy_storage_db : public policy_storage {
       const std::optional<std::string>& ipv4,
       const std::optional<std::string>& supi,
       const std::optional<std::string>& dnn);
+
+  dstt_mac_binding find_association_by_dstt_mac(
+      const oai::_3gpp::model::AppSessionContextReqData& request);
 };
 
 }  // namespace oai::pcf::app::sm_policy

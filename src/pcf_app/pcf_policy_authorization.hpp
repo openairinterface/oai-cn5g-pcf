@@ -112,15 +112,21 @@ class pcf_policy_authorization {
   /**
    * @brief Build the AppSessionContextRespData returned to the AF, negotiating
    * supported features against the request [TS 29.514 §4.2.2.2, §5.8;
-   * TS 29.500 §6.6.2]. Phase 1 advertises no optional Npcf_PolicyAuthorization
-   * features, so the negotiated feature set is empty ("0"). Static so both the
-   * create (collection) and read (document) API paths produce a consistent
-   * ascRespData.
+   * TS 29.500 §6.6.2]. The PCF supports feature 18 TimeSensitiveNetworking
+   * when pcf.support_features.time_sensitive_networking is on, and no
+   * optional Npcf_PolicyAuthorization feature otherwise ("0"). Both the create
+   * (collection) and read (document) API paths use it, so they return a
+   * consistent ascRespData.
    */
-  static oai::_3gpp::model::AppSessionContextRespData build_response_data(
-      const oai::_3gpp::model::AppSessionContextReqData& req);
+  [[nodiscard]] oai::_3gpp::model::AppSessionContextRespData
+  build_response_data(
+      const oai::_3gpp::model::AppSessionContextReqData& req) const;
 
  private:
+  // The optional Npcf_PolicyAuthorization features this PCF supports, as a
+  // SupportedFeatures bitmask [TS 29.514 §5.8, TS 29.571 §5.2.2].
+  [[nodiscard]] unsigned long long supported_features() const;
+
   /**
    * @brief Push a decision change through m_applier and, on commit, drive
    * the SMF notify + compensating-rollback-check as one operation, so no

@@ -45,6 +45,7 @@ add_library (PCF STATIC
   sm_policy/supi_policy_decision.cpp
   sm_policy/dnn_policy_decision.cpp
   sm_policy/association_index.cpp
+  sm_policy/tsn_binding.cpp
   sm_policy/policy_storage_yaml.cpp
   sm_policy/policy_storage_db.cpp
   sm_policy/policy_provisioning_file.cpp
@@ -55,6 +56,7 @@ add_library (PCF STATIC
   policy_auth/af_notify.cpp
   policy_auth/app_session_storage.cpp
   policy_auth/qos_reference_store.cpp
+  policy_auth/tsn_request.cpp
   pcf_policy_authorization.cpp
   sm_policy/database/mysql_db.cpp
   )

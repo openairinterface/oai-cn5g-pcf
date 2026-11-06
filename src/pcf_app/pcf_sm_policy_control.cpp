@@ -78,6 +78,12 @@ pcf_smpc::pcf_smpc(
           boost::placeholders::_3, boost::placeholders::_4,
           boost::placeholders::_5, boost::placeholders::_6));
 
+  m_sm_dstt_mac_binding_connection =
+      m_event_sub.subscribe_sm_dstt_mac_binding(boost::bind(
+          &pcf_smpc::handle_dstt_mac_binding_request, this,
+          boost::placeholders::_1, boost::placeholders::_2,
+          boost::placeholders::_3, boost::placeholders::_4));
+
   m_sm_update_decision_connection =
       m_event_sub.subscribe_sm_update_decision(boost::bind(
           &pcf_smpc::handle_commit_decision_request, this,
@@ -228,21 +234,47 @@ void pcf_smpc::handle_session_binding_request(
     return;
   }
 
+  read_bound_association(*association_id, assoc_id, decision, version);
+}
+
+//------------------------------------------------------------------------------
+void pcf_smpc::handle_dstt_mac_binding_request(
+    const oai::_3gpp::model::AppSessionContextReqData& request,
+    std::optional<std::string>& assoc_id,
+    oai::_3gpp::model::SmPolicyDecision& decision, std::uint64_t& version) {
+  const dstt_mac_binding binding =
+      m_policy_storage->find_association_by_dstt_mac(request);
+
+  if (!binding.association_id) {
+    Logger::pcf_app().debug(
+        "handle_dstt_mac_binding_request: %zu association(s) match, none "
+        "bound",
+        binding.matches);
+    return;
+  }
+
+  read_bound_association(*binding.association_id, assoc_id, decision, version);
+}
+
+//------------------------------------------------------------------------------
+void pcf_smpc::read_bound_association(
+    const std::string& association_id, std::optional<std::string>& assoc_id,
+    oai::_3gpp::model::SmPolicyDecision& decision, std::uint64_t& version) {
   std::unique_lock lock_assocations(m_associations_mutex);
-  auto iter = m_associations.find(*association_id);
+  auto iter = m_associations.find(association_id);
   if (iter == m_associations.end()) {
     // Binding is to an existing PDU session [TS 29.513 §6.2]: an id the index
     // returned but this PCF does not hold is a binding failure, so assoc_id
     // stays empty.
     Logger::pcf_app().info(fmt::format(
-        "Could not find policy association: ID {} not found", *association_id));
+        "Could not find policy association: ID {} not found", association_id));
     return;
   }
 
   // Hand back the id, the decision and the version it was read at, under the
   // same lock, so Policy Authorization can later present that version for an
   // optimistic (version-checked) apply.
-  assoc_id = *association_id;
+  assoc_id = association_id;
   decision = iter->second.get_sm_policy_decision_dto();
   version  = iter->second.decision_version();
 }

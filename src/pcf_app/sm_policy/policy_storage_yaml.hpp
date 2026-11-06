@@ -21,6 +21,7 @@
 #include "snssai_hasher.hpp"
 #include "policy_storage.hpp"
 #include "association_index.hpp"
+#include "tsn_binding.hpp"
 
 namespace oai::pcf::app::sm_policy {
 /**
@@ -113,6 +114,9 @@ class policy_storage_yaml : public policy_storage {
       const std::optional<std::string>& ipv4,
       const std::optional<std::string>& supi,
       const std::optional<std::string>& dnn);
+
+  dstt_mac_binding find_association_by_dstt_mac(
+      const oai::_3gpp::model::AppSessionContextReqData& request);
 };
 }  // namespace oai::pcf::app::sm_policy
 

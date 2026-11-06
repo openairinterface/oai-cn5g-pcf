@@ -188,6 +188,12 @@ dnns:
 
 pcf:
   enable_policy_provisioning_api: yes # Use db instead of yaml, enables dynamic pcc rule creation via API
+  support_features:
+    # Feature TimeSensitiveNetworking: accept TSN AF requests (feature 18 of
+    # Npcf_PolicyAuthorization) and bind them by SUPI + DNN through
+    # bind_by_supi_and_dnn(), logged as [TSN]. Binding needs the yaml policy
+    # storage (enable_policy_provisioning_api: no).
+    time_sensitive_networking: no
   local_policy:
     policy_decisions_path: /openair-pcf/policies/policy_decisions
     pcc_rules_path: /openair-pcf/policies/pcc_rules

@@ -285,6 +285,36 @@ const std::string& policy_config::get_qos_reference_path() const {
   return m_qos_reference_path.get_value();
 }
 
+pcf_support_features::pcf_support_features() {
+  m_config_name = "Supported Features";
+  m_time_sensitive_networking =
+      option_config_value("time_sensitive_networking", false);
+  m_set = true;
+}
+
+void pcf_support_features::from_yaml(const YAML::Node& node) {
+  if (node["time_sensitive_networking"]) {
+    m_time_sensitive_networking.from_yaml(node["time_sensitive_networking"]);
+  }
+}
+
+std::string pcf_support_features::to_string(const std::string& indent) const {
+  if (!m_set) return "";
+  std::string out;
+  std::string title_fmt = get_title_formatter(0);
+  std::string value_fmt = get_value_formatter(1);
+
+  out.append(indent).append(fmt::format(title_fmt, m_config_name));
+  out.append(indent).append(fmt::format(
+      value_fmt, m_time_sensitive_networking.get_config_name(),
+      m_time_sensitive_networking.to_string(indent)));
+  return out;
+}
+
+bool pcf_support_features::time_sensitive_networking() const {
+  return m_time_sensitive_networking.get_value();
+}
+
 pcf_config_type::pcf_config_type(
     const std::string& name, const std::string& host, const sbi_interface& sbi,
     bool enable_policy_provisioning_api, const policy_config& policy)
@@ -299,6 +329,9 @@ void pcf_config_type::from_yaml(const YAML::Node& node) {
   if (node["enable_policy_provisioning_api"]) {
     m_enable_policy_provisioning_api.from_yaml(
         node["enable_policy_provisioning_api"]);
+  }
+  if (node["support_features"]) {
+    m_support_features.from_yaml(node["support_features"]);
   }
   if (node["local_policy"]) {
     m_policy_config.from_yaml(node["local_policy"]);
@@ -319,6 +352,7 @@ std::string pcf_config_type::to_string(const std::string& indent) const {
       BASE_FORMATTER, OUTER_LIST_ELEM,
       m_enable_policy_provisioning_api.get_config_name(), inner_width,
       m_enable_policy_provisioning_api.to_string(indent)));
+  out.append(m_support_features.to_string(indent));
 
   if (!m_enable_policy_provisioning_api.get_value()) {
     out.append(m_policy_config.to_string(indent));
@@ -337,6 +371,10 @@ void pcf_config_type::validate() {
 
 bool pcf_config_type::enable_policy_provisioning_api() const {
   return m_enable_policy_provisioning_api.get_value();
+}
+
+const pcf_support_features& pcf_config_type::get_support_features() const {
+  return m_support_features;
 }
 
 const policy_config& pcf_config_type::get_policy_config() const {

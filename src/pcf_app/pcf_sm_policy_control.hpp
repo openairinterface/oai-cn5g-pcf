@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 
+#include "AppSessionContextReqData.h"
 #include "SmPolicyContextData.h"
 #include "SmPolicyDecision.h"
 #include "SmPolicyDeleteData.h"
@@ -201,6 +202,21 @@ class pcf_smpc {
       std::optional<std::string>& assoc_id,
       oai::_3gpp::model::SmPolicyDecision& decision, std::uint64_t& version);
 
+  // Session binding of a TSN AF request by the DS-TT port MAC address
+  // [TS 29.513 §6.2 a)], with the same out-params as
+  // handle_session_binding_request.
+  void handle_dstt_mac_binding_request(
+      const oai::_3gpp::model::AppSessionContextReqData& request,
+      std::optional<std::string>& assoc_id,
+      oai::_3gpp::model::SmPolicyDecision& decision, std::uint64_t& version);
+
+  // Hands back the id, the decision and the version of the association that
+  // session binding selected, read under one lock. Leaves assoc_id empty if
+  // this PCF does not hold it.
+  void read_bound_association(
+      const std::string& association_id, std::optional<std::string>& assoc_id,
+      oai::_3gpp::model::SmPolicyDecision& decision, std::uint64_t& version);
+
   // Looks up an association's CURRENT decision + version directly by its
   // already-known association_id.
   // Unlike handle_session_binding_request, takes no (ipv4, supi, dnn) --
@@ -254,6 +270,7 @@ class pcf_smpc {
   // so no signal calls into it afterwards.
   pcf_event& m_event_sub;
   bs2::scoped_connection m_sm_session_binding_connection;
+  bs2::scoped_connection m_sm_dstt_mac_binding_connection;
   bs2::scoped_connection m_sm_update_decision_connection;
   bs2::scoped_connection m_notify_committed_decision_connection;
   bs2::scoped_connection m_task_tick_connection;
