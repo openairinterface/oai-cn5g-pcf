@@ -100,6 +100,10 @@ class fake_policy_storage : public policy_storage {
     }
     return nullptr;
   }
+  oai::pcf::app::sm_policy::dstt_mac_binding find_association_by_dstt_mac(
+      const AppSessionContextReqData&) override {
+    return {};
+  }
 
  private:
   std::shared_ptr<oai::pcf::app::sm_policy::policy_decision> m_decision;
