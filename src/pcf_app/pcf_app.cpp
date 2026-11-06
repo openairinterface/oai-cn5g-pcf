@@ -71,7 +71,8 @@ pcf_app::pcf_app(pcf_event& ev) : m_event_sub(ev) {
           pcf_cfg->get_notify_failure_recovery());
 
   m_pcf_smpc_service = std::make_shared<pcf_smpc>(
-      m_policy_storage, ev, qos_auth_policy, notify_failure_recovery_pol);
+      m_policy_storage, ev, qos_auth_policy, notify_failure_recovery_pol,
+      http_send_fn{}, pcf_cfg->time_sensitive_networking());
 
   // App-session storage backed by the generic in-memory store (swap in a
   // DB-backed crud_store here later); it generates restart-safe UUID ids and

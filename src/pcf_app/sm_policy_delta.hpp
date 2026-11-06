@@ -8,16 +8,34 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "BridgeManagementContainer.h"
 #include "PccRule.h"
+#include "PortManagementContainer.h"
 #include "QosCharacteristics.h"
 #include "QosData.h"
 #include "SmPolicyDecision.h"
 #include "TrafficControlData.h"
 
 namespace oai::pcf::app {
+
+/**
+ * @brief The UMIC and PMICs of one TSN AF request, relayed to the SMF in
+ * SmPolicyDecision "tsnPortManContDstt", "tsnPortManContNwtts" and
+ * "tsnBridgeManCont" [TS 29.512 §4.2.3.23]. One-shot: they go out with the
+ * UpdateNotify of the commit that carries them and are never part of the
+ * association's decision.
+ */
+struct tsn_containers {
+  std::optional<oai::_3gpp::model::PortManagementContainer> port_man_cont_dstt;
+  std::vector<oai::_3gpp::model::PortManagementContainer> port_man_cont_nwtts;
+  std::optional<oai::_3gpp::model::BridgeManagementContainer> bridge_man_cont;
+
+  [[nodiscard]] bool empty() const;
+};
 
 /**
  * @brief Incremental change set for an SmPolicyDecision
@@ -39,6 +57,11 @@ namespace oai::pcf::app {
  * SmPolicyDecision; `removed_*` are keys to delete. Covers the four maps Policy
  * Authorization contributes to; sessRules (SM-owned) and qosMonDecs (Phase 4)
  * are intentionally out of scope.
+ *
+ * `tsn_relay` is one-shot (see tsn_containers): relayed in the UpdateNotify of
+ * the commit that carries it and never applied to the decision. The PCF
+ * notifies the full decision, so storing it would resend it on every later
+ * notify.
  */
 struct sm_policy_delta {
   std::map<std::string, oai::_3gpp::model::QosData> upsert_qos_decs;
@@ -52,6 +75,8 @@ struct sm_policy_delta {
   std::vector<std::string> removed_qos_chars;
   std::vector<std::string> removed_traff_cont_decs;
 
+  tsn_containers tsn_relay;
+
   [[nodiscard]] bool empty() const;
 };
 
@@ -63,7 +88,8 @@ struct sm_policy_delta {
  * `base` (by the model's operator==); a key present in `base` but absent from
  * `updated` is a removal. Unchanged keys are omitted -- this is what makes the
  * result safe to apply to a base other than the one it was computed against
- * (see sm_policy_delta).
+ * (see sm_policy_delta). The TSN containers set in `updated` go to
+ * `tsn_relay` as they are: a stored decision never holds them.
  */
 sm_policy_delta compute_sm_policy_delta(
     const oai::_3gpp::model::SmPolicyDecision& base,
@@ -71,10 +97,19 @@ sm_policy_delta compute_sm_policy_delta(
 
 /**
  * @brief Apply `delta` to `decision` in place: upserts first, then removals.
+ * The one-shot TSN containers are not applied (see add_tsn_containers()).
  */
 void apply_sm_policy_delta(
     oai::_3gpp::model::SmPolicyDecision& decision,
     const sm_policy_delta& delta);
+
+/**
+ * @brief Set one-shot TSN containers on an outgoing decision, the copy an
+ * UpdateNotify sends [TS 29.512 §4.2.3.23].
+ */
+void add_tsn_containers(
+    oai::_3gpp::model::SmPolicyDecision& decision,
+    const tsn_containers& containers);
 
 /**
  * @brief Outcome of an optimistic (version-checked) delta apply on an

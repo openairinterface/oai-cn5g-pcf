@@ -19,6 +19,7 @@
 #include "pcf_runtime_policy.hpp"
 #include "qos_context.hpp"
 #include "qos_reference_store.hpp"
+#include "tsn_policy.hpp"
 
 namespace oai::pcf::app::policy_auth {
 
@@ -50,20 +51,37 @@ bool sub_component_removed(const MediaSubComponentT& sub) {
  */
 class qos_deriver {
  public:
+  // `time_sensitive_networking` (pcf.support_features) adds the PCC rule and
+  // QosData of derive_tsn_policy() for a media component with TSN QoS; off,
+  // media components are derived as without TSN.
   qos_deriver(
       const qos_reference_store& qos_ref_store,
-      const operator_qos_policy& op_policy);
+      const operator_qos_policy& op_policy,
+      bool time_sensitive_networking = false);
 
   // Extract and process the QoS requirements of one MediaComponent,
   // orchestrating create_qos_data_from_media_component, QoS characteristics
   // and monitoring in sequence [TS 29.514 §4.2.2.2, TS 29.513 §7.3.3].
   // Templated on the media-component type so the SAME §7.3.3 mapping serves
   // both create (MediaComponent) and update (MediaComponentRm). Explicitly
-  // instantiated for both in qos_deriver.cpp.
+  // instantiated for both in qos_deriver.cpp. With time_sensitive_networking a
+  // component with TSN QoS gets the TSN PCC rule instead of the generic one,
+  // and a component without it loses its TSN rule.
   template<typename MediaComponentT>
   [[nodiscard]] handler_result handle_qos_requirements(
       const MediaComponentT& media_component, const std::string& app_session_id,
       oai::_3gpp::model::SmPolicyDecision& decision, qos_context& qos_ctx);
+
+  // Derive the PCC rule (Ethernet flow, TSCAI input) and its QosData for the
+  // TSN QoS of one media component of a TSN AF request [TS 23.502 Annex F.2
+  // step 7, TS 29.514 §4.2.2.24]. Ids are PA-QOS-{app_session_id}-tsn-{n}
+  // and PA-QOS-{app_session_id}-tsn-qos-{n}, n the medCompN. The precedence
+  // is left to the caller. Explicitly instantiated for MediaComponent and
+  // MediaComponentRm in qos_deriver.cpp.
+  template<typename MediaComponentT>
+  [[nodiscard]] handler_result derive_tsn_policy(
+      const MediaComponentT& media_component, const std::string& app_session_id,
+      tsn_policy& out_tsn_policy) const;
 
   // Create the QosData + PccRule (with SDF filters) for one media component
   // [TS 29.512 §5.6.2.8, §4.1.4.2.1, TS 29.513 §7.3.3]. Returns the derived
@@ -104,8 +122,19 @@ class qos_deriver {
       const std::vector<std::string>& owned_qos_ids);
 
  private:
+  // Add the PCC rule and QosData of derive_tsn_policy() to `decision` and
+  // the app-session's ledger: precedence in 0..255 outside 70..99
+  // [TS 29.512 §5.6.2.6 NOTE 4], TSCAI input only if the SMF negotiated
+  // TimeSensitiveNetworking. FORBIDDEN when no precedence is left.
+  template<typename MediaComponentT>
+  [[nodiscard]] handler_result add_tsn_policy(
+      const MediaComponentT& media_component, const std::string& app_session_id,
+      oai::_3gpp::model::SmPolicyDecision& decision,
+      qos_context& qos_ctx) const;
+
   const qos_reference_store& m_qos_ref_store;
   const operator_qos_policy& m_op_policy;
+  const bool m_time_sensitive_networking;
 };
 
 }  // namespace oai::pcf::app::policy_auth

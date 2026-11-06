@@ -74,8 +74,10 @@ class retry_drain_queue {
    * @brief Enqueue (association_id, version) for future retry. Idempotent if
    * already queued (leaves its attempt count/backoff progress untouched).
    * Dropped (after a WARN log) if already at capacity.
+   * @return false when the entry was dropped at capacity, so the caller can
+   * release what it keeps for that retry.
    */
-  void enqueue(const std::string& association_id, std::uint64_t version);
+  bool enqueue(const std::string& association_id, std::uint64_t version);
 
   /** @brief Entries whose next-eligible-time has passed, as of `now`. */
   [[nodiscard]] std::vector<std::pair<std::string, std::uint64_t>> due_entries(
@@ -91,8 +93,13 @@ class retry_drain_queue {
       const std::string& association_id, std::uint64_t version, bool success,
       std::chrono::steady_clock::time_point now);
 
-  /** @brief Evict every entry older than the configured TTL. */
-  void sweep_expired(std::chrono::steady_clock::time_point now);
+  /**
+   * @brief Evict every entry older than the configured TTL.
+   * @return the evicted (association_id, version) entries, so the caller can
+   * release what it keeps for them.
+   */
+  std::vector<std::pair<std::string, std::uint64_t>> sweep_expired(
+      std::chrono::steady_clock::time_point now);
 
  private:
   using key_t = std::pair<std::string, std::uint64_t>;

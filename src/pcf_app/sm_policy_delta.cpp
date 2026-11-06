@@ -47,7 +47,13 @@ bool sm_policy_delta::empty() const {
   return upsert_qos_decs.empty() && upsert_pcc_rules.empty() &&
          upsert_qos_chars.empty() && upsert_traff_cont_decs.empty() &&
          removed_qos_decs.empty() && removed_pcc_rules.empty() &&
-         removed_qos_chars.empty() && removed_traff_cont_decs.empty();
+         removed_qos_chars.empty() && removed_traff_cont_decs.empty() &&
+         tsn_relay.empty();
+}
+
+bool tsn_containers::empty() const {
+  return !port_man_cont_dstt.has_value() && port_man_cont_nwtts.empty() &&
+         !bridge_man_cont.has_value();
 }
 
 sm_policy_delta compute_sm_policy_delta(
@@ -65,6 +71,12 @@ sm_policy_delta compute_sm_policy_delta(
   diff_map(
       base.getTraffContDecs(), updated.getTraffContDecs(),
       delta.upsert_traff_cont_decs, delta.removed_traff_cont_decs);
+  if (updated.tsnPortManContDsttIsSet())
+    delta.tsn_relay.port_man_cont_dstt = updated.getTsnPortManContDstt();
+  if (updated.tsnPortManContNwttsIsSet())
+    delta.tsn_relay.port_man_cont_nwtts = updated.getTsnPortManContNwtts();
+  if (updated.tsnBridgeManContIsSet())
+    delta.tsn_relay.bridge_man_cont = updated.getTsnBridgeManCont();
   return delta;
 }
 
@@ -99,6 +111,16 @@ void apply_sm_policy_delta(
         delta.removed_traff_cont_decs, merged);
     decision.setTraffContDecs(merged);
   }
+}
+
+void add_tsn_containers(
+    SmPolicyDecision& decision, const tsn_containers& containers) {
+  if (containers.port_man_cont_dstt)
+    decision.setTsnPortManContDstt(*containers.port_man_cont_dstt);
+  if (!containers.port_man_cont_nwtts.empty())
+    decision.setTsnPortManContNwtts(containers.port_man_cont_nwtts);
+  if (containers.bridge_man_cont)
+    decision.setTsnBridgeManCont(*containers.bridge_man_cont);
 }
 
 }  // namespace oai::pcf::app

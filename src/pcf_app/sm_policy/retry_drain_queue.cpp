@@ -16,13 +16,13 @@ retry_drain_queue::retry_drain_queue(
       m_max_retries(max_retries),
       m_backoff_initial(backoff_initial) {}
 
-void retry_drain_queue::enqueue(
+bool retry_drain_queue::enqueue(
     const std::string& association_id, std::uint64_t version) {
   auto entries = m_entries.write();
   const key_t key{association_id, version};
   if (entries->find(key) != entries->end()) {
     // Already queued -- leave its attempt count/backoff progress untouched.
-    return;
+    return true;
   }
   if (entries->size() >= m_max_entries) {
     Logger::pcf_app().warn(
@@ -30,7 +30,7 @@ void retry_drain_queue::enqueue(
         "association %s version %lu; no further retry will be attempted for "
         "it",
         m_max_entries, association_id.c_str(), version);
-    return;
+    return false;
   }
   const auto now = std::chrono::steady_clock::now();
   entry e;
@@ -38,6 +38,7 @@ void retry_drain_queue::enqueue(
   e.next_eligible_at = now + m_backoff_initial;
   e.recorded_at      = now;
   (*entries)[key]    = e;
+  return true;
 }
 
 std::vector<std::pair<std::string, std::uint64_t>>
@@ -79,16 +80,19 @@ drain_result retry_drain_queue::report_attempt(
   return drain_result::rescheduled;
 }
 
-void retry_drain_queue::sweep_expired(
-    std::chrono::steady_clock::time_point now) {
+std::vector<std::pair<std::string, std::uint64_t>>
+retry_drain_queue::sweep_expired(std::chrono::steady_clock::time_point now) {
+  std::vector<key_t> evicted;
   auto entries = m_entries.write();
   for (auto it = entries->begin(); it != entries->end();) {
     if (now - it->second.recorded_at > m_ttl) {
+      evicted.push_back(it->first);
       it = entries->erase(it);
     } else {
       ++it;
     }
   }
+  return evicted;
 }
 
 }  // namespace oai::pcf::app::sm_policy

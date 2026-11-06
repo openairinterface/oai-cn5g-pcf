@@ -8,6 +8,8 @@
 #include "sm_policy/policy_decision.hpp"
 #include "sm_policy/qos_session_authorization.hpp"
 #include "sm_policy/smf_notify_response_classifier.hpp"
+#include "sm_policy/tsn_port_management.hpp"
+#include "supported_features.hpp"
 #include "SmPolicyDecision.h"
 
 #include <boost/uuid/uuid_io.hpp>
@@ -38,11 +40,16 @@ namespace {
 // policy choice, so unlike TTL/cap/retry-count/backoff it isn't config-driven.
 constexpr std::uint64_t kRetryDrainCheckPeriodMs = 1000;
 
-// The Npcf_SMPolicyControl features negotiated with any SMF, as a
-// SupportedFeatures string [TS 29.571 §5.2.2]: none. The negotiated set is
-// what both sides support [TS 29.500 §6.6.2], and this PCF supports no
-// optional Npcf_SMPolicyControl feature [TS 29.512 §5.8].
-constexpr const char* kSmPolicyNegotiatedFeatures = "0";
+// A notify the SMF answered for good: its one-shot TSN containers are done.
+bool is_answered_for_good(smf_notify_outcome outcome) {
+  return outcome == smf_notify_outcome::applied ||
+         outcome == smf_notify_outcome::permanent_rejection;
+}
+
+// The optional Npcf_SMPolicyControl features this PCF supports, as a
+// SupportedFeatures string [TS 29.571 §5.2.2]: none, unless
+// pcf.support_features.time_sensitive_networking adds TimeSensitiveNetworking.
+constexpr const char* kSmPolicyNoFeatures = "0";
 }  // namespace
 
 //------------------------------------------------------------------------------
@@ -51,7 +58,7 @@ pcf_smpc::pcf_smpc(
         policy_storage,
     pcf_event& ev, oai::pcf::app::operator_qos_policy qos_authorization_policy,
     oai::pcf::app::notify_failure_recovery_policy notify_failure_recovery,
-    http_send_fn http_send)
+    http_send_fn http_send, bool time_sensitive_networking)
     : m_retry_drain_queue(
           notify_failure_recovery.retry_drain_ttl,
           notify_failure_recovery.retry_drain_max_entries,
@@ -62,6 +69,7 @@ pcf_smpc::pcf_smpc(
                       http_send_fn([](method_e m, const request& r) {
                         return http_client_inst->send_http_request(m, r);
                       })),
+      m_time_sensitive_networking(time_sensitive_networking),
       m_event_sub(ev) {
   m_policy_storage           = policy_storage;
   m_qos_authorization_policy = std::move(qos_authorization_policy);
@@ -115,7 +123,8 @@ void pcf_smpc::handle_policy_change(
 sm_policy::status_code pcf_smpc::send_sm_policy_control_update_notify(
     const oai::_3gpp::model::SmPolicyContextData& context,
     const std::shared_ptr<const oai::_3gpp::model::SmPolicyDecision>& decision,
-    smf_notify_outcome& outcome) {
+    smf_notify_outcome& outcome,
+    const oai::pcf::app::tsn_containers& tsn_containers) {
   // Safe default: if some future edit adds a path below that forgets to set
   // `outcome`, fail toward "ambiguous, retry-only" rather than toward
   // "applied" or an unset value -- consistent with §5.1's "when ambiguous,
@@ -129,7 +138,15 @@ sm_policy::status_code pcf_smpc::send_sm_policy_control_update_notify(
   // needs for QoS steering [TS 29.512 §5.6.2.40, §5.6.2.3]; qosChars and QoS
   // PccRules/QosData are already carried.
 
-  const oai::_3gpp::model::SmPolicyDecision& dec = *decision;
+  // The one-shot TSN containers ride on this notify only, never in the stored
+  // decision [TS 29.512 §4.2.3.23]: copy the decision only when there are some.
+  std::optional<oai::_3gpp::model::SmPolicyDecision> with_tsn_containers;
+  if (!tsn_containers.empty()) {
+    with_tsn_containers = *decision;
+    add_tsn_containers(*with_tsn_containers, tsn_containers);
+  }
+  const oai::_3gpp::model::SmPolicyDecision& dec =
+      with_tsn_containers ? *with_tsn_containers : *decision;
   std::string uri = context.getNotificationUri() + "/update";
   nlohmann::json json_data;
   nlohmann::json decision_json;
@@ -360,6 +377,11 @@ void pcf_smpc::handle_commit_decision_request(
     }
 
     iter->second.apply_delta(delta);  // copy-on-write + version bump
+    // The one-shot TSN containers are not part of the decision: they wait
+    // for the notify of this version [TS 29.512 §4.2.3.23].
+    m_pending_tsn_containers.add(
+        association_id.value(), iter->second.decision_version(),
+        delta.tsn_relay);
     out = {
         true, iter->second.decision_version(),
         iter->second.snapshot_decision()};
@@ -414,7 +436,12 @@ void pcf_smpc::handle_notify_committed_decision_request(
   }
 
   outcome  = smf_notify_outcome::applied;
-  auto ret = send_sm_policy_control_update_notify(context, decision, outcome);
+  auto ret = send_sm_policy_control_update_notify(
+      context, decision, outcome,
+      m_pending_tsn_containers.find(association_id, version));
+  if (is_answered_for_good(outcome)) {
+    m_pending_tsn_containers.remove(association_id, version);
+  }
   if (ret != status_code::CREATED) {
     Logger::pcf_app().error(
         "Policy update notification failed for association %s: outcome=%s",
@@ -432,8 +459,11 @@ void pcf_smpc::handle_notify_committed_decision_request(
       case smf_notify_outcome::temporary_rejection:
       case smf_notify_outcome::transport_ambiguous:
         // Bounded retry, never rollback [§5.1/§5.2] -- drained off task_tick
-        // (m_task_tick_connection, this class's constructor).
-        m_retry_drain_queue.enqueue(association_id, version);
+        // (m_task_tick_connection, this class's constructor). Dropped at
+        // capacity: no retry will carry this version's TSN containers.
+        if (!m_retry_drain_queue.enqueue(association_id, version)) {
+          m_pending_tsn_containers.remove(association_id, version);
+        }
         break;
       default:
         // applied/partial_failure never reach here: applied returns CREATED
@@ -448,7 +478,10 @@ void pcf_smpc::handle_notify_committed_decision_request(
 //------------------------------------------------------------------------------
 void pcf_smpc::drain_retry_queue(std::uint64_t /*tick_ms*/) {
   const auto now = std::chrono::steady_clock::now();
-  m_retry_drain_queue.sweep_expired(now);
+  for (const auto& [association_id, version] :
+       m_retry_drain_queue.sweep_expired(now)) {
+    m_pending_tsn_containers.remove(association_id, version);
+  }
 
   for (const auto& [association_id, version] :
        m_retry_drain_queue.due_entries(now)) {
@@ -474,6 +507,7 @@ void pcf_smpc::drain_retry_queue(std::uint64_t /*tick_ms*/) {
       // left to retry.
       const auto drain_outcome = m_retry_drain_queue.report_attempt(
           association_id, version, true, now);
+      m_pending_tsn_containers.remove(association_id, version);
       Logger::pcf_app().debug(
           "drain_retry_queue: association %s version %lu gone -> %s",
           association_id.c_str(), version, to_string(drain_outcome));
@@ -481,7 +515,9 @@ void pcf_smpc::drain_retry_queue(std::uint64_t /*tick_ms*/) {
     }
 
     smf_notify_outcome outcome = smf_notify_outcome::applied;
-    send_sm_policy_control_update_notify(context, decision, outcome);
+    send_sm_policy_control_update_notify(
+        context, decision, outcome,
+        m_pending_tsn_containers.find(association_id, version));
 
     if (outcome == smf_notify_outcome::permanent_rejection) {
       // Discovered on a retry rather than the first attempt -- fires the
@@ -498,6 +534,11 @@ void pcf_smpc::drain_retry_queue(std::uint64_t /*tick_ms*/) {
                           outcome == smf_notify_outcome::permanent_rejection;
     const auto drain_outcome = m_retry_drain_queue.report_attempt(
         association_id, version, resolved, now);
+    // Delivered, refused for good, exhausted or no longer queued: no later
+    // retry carries this version's TSN containers.
+    if (drain_outcome != drain_result::rescheduled) {
+      m_pending_tsn_containers.remove(association_id, version);
+    }
     Logger::pcf_app().debug(
         "drain_retry_queue: association %s version %lu -> %s",
         association_id.c_str(), version, to_string(drain_outcome));
@@ -587,8 +628,19 @@ status_code pcf_smpc::create_sm_policy_handler(
       decision.setQosDecs(qos_decs);
     }
 
-    // Negotiated features, supplied in the create answer [TS 29.512 §5.6.2.4]
-    decision.setSuppFeat(kSmPolicyNegotiatedFeatures);
+    // Negotiated features: those of the SMF this PCF supports, only
+    // TimeSensitiveNetworking if enabled [TS 29.500 §6.6.2, TS 29.512 §5.8]
+    const std::string pcf_supp_feat =
+        m_time_sensitive_networking ?
+            oai::utils::supported_features::from_feature(
+                sm_policy::kSmPolicyFeatureTimeSensitiveNetworking) :
+            std::string(kSmPolicyNoFeatures);
+    decision.setSuppFeat(oai::utils::supported_features::intersect(
+        context.getSuppFeat(), pcf_supp_feat));
+    Logger::pcf_app().debug(
+        "SM policy %s: SMF suppFeat \"%s\", negotiated \"%s\"",
+        association_id.c_str(), context.getSuppFeat().c_str(),
+        decision.getSuppFeat().c_str());
     assoc.set_sm_policy_decision(decision);
 
     // Index for session binding only once stored, and under the same lock, so
@@ -622,6 +674,7 @@ sm_policy::status_code pcf_smpc::delete_sm_policy_handler(
   // step 14], by id, since its context may have changed since it was indexed.
   m_policy_storage->remove_associations(id);
   m_associations.erase(iter);
+  m_pending_tsn_containers.remove_association(id);
   Logger::pcf_app().info(
       fmt::format("Deleted policy association with ID {}", id));
 

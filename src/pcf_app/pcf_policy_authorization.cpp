@@ -15,7 +15,9 @@
 #include "policy_auth/af_notify.hpp"
 #include "policy_auth/app_session.hpp"
 #include "policy_auth/decision_applier.hpp"
+#include "policy_auth/tsn_containers.hpp"
 #include "policy_auth/tsn_request.hpp"
+#include "supported_features.hpp"
 
 #include "AppSessionContextRespData.h"
 
@@ -41,30 +43,6 @@ namespace {
 // exhaustion surfaces as an error the AF can retry.
 constexpr int kMaxApplyRetries = 3;
 
-// A 3GPP SupportedFeatures hex string as a bitmask [TS 29.571 §5.2.2].
-unsigned long long parse_supported_features(const std::string& supp_feat) {
-  unsigned long long features = 0;
-  try {
-    if (!supp_feat.empty())
-      features = std::stoull(supp_feat, nullptr, /*base=*/16);
-  } catch (const std::exception&) {
-    features = 0;  // unparseable / out of range -> negotiate no features
-  }
-  return features;
-}
-
-// Bitwise intersection of the AF's supported features with the PCF's, formatted
-// as a 3GPP SupportedFeatures hex string [TS 29.500 §6.6.2, TS 29.571 §5.2.2].
-// The PCF's set is supported_features(): "20000" (feature 18) with
-// pcf.support_features.time_sensitive_networking, else empty ("0").
-std::string negotiate_supported_features(
-    const std::string& af_supp_feat,
-    unsigned long long pcf_supported_features) {
-  std::stringstream ss;
-  ss << std::hex << std::nouppercase
-     << (parse_supported_features(af_supp_feat) & pcf_supported_features);
-  return ss.str();
-}
 }  // namespace
 
 //------------------------------------------------------------------------------
@@ -81,7 +59,8 @@ pcf_policy_authorization::pcf_policy_authorization(
           },
           m_context->rollback_tracker(), kMaxApplyRetries),
       m_qos_deriver(
-          m_context->qos_references(), m_context->qos_authorization_policy()),
+          m_context->qos_references(), m_context->qos_authorization_policy(),
+          m_context->time_sensitive_networking()),
       m_event_sub(ev) {
   // Invariant: connect only once,
   // here at construction, before any HTTP thread starts.
@@ -220,6 +199,12 @@ handler_result pcf_policy_authorization::derive_post_app_session(
     if (a.problem_details.has_value()) return a;
   }
 
+  // The UMIC and PMICs of a TSN AF request go to the SMF once, in the notify
+  // of this commit [TS 29.514 §4.2.2.25, TS 29.512 §4.2.3.23].
+  if (is_tsn_negotiated(context.getAscReqData())) {
+    relay_tsn_containers(context.getAscReqData(), app_session_id, working);
+  }
+
   handler_result m = validate_and_merge_decision(request_decision, working);
   if (m.problem_details.has_value()) return m;
 
@@ -235,6 +220,16 @@ handler_result pcf_policy_authorization::derive_post_app_session(
 status_code pcf_policy_authorization::post_app_sessions_handler(
     const oai::_3gpp::model::AppSessionContext& context,
     std::string& app_session_id, std::string& problem_details) {
+  std::vector<oai::_3gpp::model::InvalidParam> invalid_params;
+  return post_app_sessions_handler(
+      context, app_session_id, problem_details, invalid_params);
+}
+
+//------------------------------------------------------------------------------
+status_code pcf_policy_authorization::post_app_sessions_handler(
+    const oai::_3gpp::model::AppSessionContext& context,
+    std::string& app_session_id, std::string& problem_details,
+    std::vector<oai::_3gpp::model::InvalidParam>& invalid_params) {
   // The decision session binding returns; base_decision snapshots it and the
   // per-attempt working copy is derived from it inside `derive` (below).
   oai::_3gpp::model::SmPolicyDecision current_decision = {};
@@ -258,17 +253,16 @@ status_code pcf_policy_authorization::post_app_sessions_handler(
 
   // A TSN AF request [TS 29.514 §4.2.2.24, §4.2.2.25] is validated before
   // binding, so a refused one reaches no PDU session.
-  bool tsn_negotiated = false;
+  const bool tsn_negotiated = is_tsn_negotiated(reqContext);
   if (m_context->time_sensitive_networking()) {
-    tsn_negotiated =
-        (parse_supported_features(reqContext.getSuppFeat()) &
-         supported_features() & kFeatureTimeSensitiveNetworking) != 0;
-    std::string reason;
+    oai::_3gpp::model::InvalidParam invalid_param;
     const handler_result tsn =
-        validate_tsn_request(reqContext, tsn_negotiated, reason);
+        validate_tsn_request(reqContext, tsn_negotiated, invalid_param);
     if (tsn.problem_details.has_value()) {
-      Logger::pcf_app().info("[TSN]: refused app-session: %s", reason.c_str());
+      Logger::pcf_app().info(
+          "[TSN]: refused app-session: %s", invalid_param.getReason().c_str());
       problem_details = tsn.problem_details.value();
+      invalid_params  = {invalid_param};
       return tsn.status.value();
     }
   }
@@ -420,6 +414,12 @@ handler_result pcf_policy_authorization::derive_mod_app_session(
     if (a.problem_details.has_value()) return a;
   }
 
+  // The UMIC and PMICs of this Update go to the SMF once, as on create
+  // [TS 29.514 §4.2.3.25, TS 29.512 §4.2.3.23].
+  if (is_tsn_negotiated(session->context_snapshot())) {
+    relay_tsn_containers(patch_asc, app_session_id, working);
+  }
+
   handler_result m =
       validate_and_merge_decision(request_decision, working, true);
   if (m.problem_details.has_value()) return m;
@@ -438,6 +438,20 @@ policy_auth::status_code pcf_policy_authorization::mod_app_session_handler(
         app_session_context_update_data_patch,
     oai::_3gpp::model::AppSessionContext& app_session_context,
     std::string& problem_details) {
+  std::vector<oai::_3gpp::model::InvalidParam> invalid_params;
+  return mod_app_session_handler(
+      app_session_id, app_session_context_update_data_patch,
+      app_session_context, problem_details, invalid_params);
+}
+
+//------------------------------------------------------------------------------
+policy_auth::status_code pcf_policy_authorization::mod_app_session_handler(
+    const std::string& app_session_id,
+    const oai::_3gpp::model::AppSessionContextUpdateDataPatch&
+        app_session_context_update_data_patch,
+    oai::_3gpp::model::AppSessionContext& app_session_context,
+    std::string& problem_details,
+    std::vector<oai::_3gpp::model::InvalidParam>& invalid_params) {
   // Base decision of the bound association; the per-attempt working copy is
   // derived from it inside `derive` (below).
   oai::_3gpp::model::SmPolicyDecision current_decision = {};
@@ -462,6 +476,23 @@ policy_auth::status_code pcf_policy_authorization::mod_app_session_handler(
   }
 
   auto req_context = session->context_snapshot();
+
+  // The TSN attributes of an Update [TS 29.514 §4.2.3.24, §4.2.3.25], under
+  // the feature 18 negotiated at creation; refused before anything changes.
+  if (m_context->time_sensitive_networking()) {
+    oai::_3gpp::model::InvalidParam invalid_param;
+    const handler_result tsn = validate_tsn_update(
+        app_session_context_update_data_patch.getAscReqData(),
+        is_tsn_negotiated(req_context), invalid_param);
+    if (tsn.problem_details.has_value()) {
+      Logger::pcf_app().info(
+          "[TSN]: refused app-session %s update: %s", app_session_id.c_str(),
+          invalid_param.getReason().c_str());
+      problem_details = tsn.problem_details.value();
+      invalid_params  = {invalid_param};
+      return tsn.status.value();
+    }
+  }
 
   // Modify the PDU session this AF session was bound to at creation
   // [TS 29.513 §5.2.2.2.2.2, §6.2; TS 23.503 §6.1.3.2.2].
@@ -638,16 +669,26 @@ pcf_policy_authorization::build_response_data(
   AppSessionContextRespData resp;
   // Negotiate supported features against the AF request (suppFeat is mandatory
   // in the request) [TS 29.514 §4.2.2.2, §5.8].
-  resp.setSuppFeat(
-      negotiate_supported_features(req.getSuppFeat(), supported_features()));
+  resp.setSuppFeat(oai::utils::supported_features::intersect(
+      req.getSuppFeat(), get_supported_features()));
   return resp;
 }
 
 //------------------------------------------------------------------------------
-unsigned long long pcf_policy_authorization::supported_features() const {
+bool pcf_policy_authorization::is_tsn_negotiated(
+    const oai::_3gpp::model::AppSessionContextReqData& req) const {
+  return oai::utils::supported_features::is_supported(
+      oai::utils::supported_features::intersect(
+          req.getSuppFeat(), get_supported_features()),
+      kFeatureTimeSensitiveNetworking);
+}
+
+//------------------------------------------------------------------------------
+std::string pcf_policy_authorization::get_supported_features() const {
   return m_context->time_sensitive_networking() ?
-             kFeatureTimeSensitiveNetworking :
-             0ULL;
+             oai::utils::supported_features::from_feature(
+                 kFeatureTimeSensitiveNetworking) :
+             std::string("0");
 }
 
 //------------------------------------------------------------------------------

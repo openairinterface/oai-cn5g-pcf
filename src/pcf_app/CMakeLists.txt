@@ -38,6 +38,7 @@ add_library (PCF STATIC
   task_manager.cpp
   sm_policy/individual_sm_association.cpp
   sm_policy/retry_drain_queue.cpp
+  sm_policy/pending_tsn_containers.cpp
   sm_policy/smf_notify_response_classifier.cpp
   sm_policy/policy_decision.cpp
   sm_policy/qos_session_authorization.cpp
@@ -57,6 +58,7 @@ add_library (PCF STATIC
   policy_auth/app_session_storage.cpp
   policy_auth/qos_reference_store.cpp
   policy_auth/tsn_request.cpp
+  policy_auth/tsn_containers.cpp
   pcf_policy_authorization.cpp
   sm_policy/database/mysql_db.cpp
   )

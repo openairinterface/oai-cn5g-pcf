@@ -10,6 +10,7 @@
 #include <string>
 #include <memory>
 #include <optional>
+#include <vector>
 
 #include "SmPolicyContextData.h"
 #include "SmPolicyDecision.h"
@@ -18,6 +19,7 @@
 #include "AppSessionContextUpdateData.h"
 #include "AppSessionContextUpdateDataPatch.h"
 #include "AppSessionContextReqData.h"
+#include "InvalidParam.h"
 #include "policy_auth/pcf_policy_authorization_status_code.hpp"
 #include "policy_auth/app_session.hpp"
 #include "policy_auth/decision_applier.hpp"
@@ -56,6 +58,13 @@ class pcf_policy_authorization {
       const oai::_3gpp::model::AppSessionContext& context,
       std::string& app_session_id, std::string& problem_details);
 
+  // As above; on a 400 also returns the offending attributes for the
+  // "invalidParams" of the ProblemDetails [TS 29.500 §5.2.7.2 NOTE 1].
+  policy_auth::status_code post_app_sessions_handler(
+      const oai::_3gpp::model::AppSessionContext& context,
+      std::string& app_session_id, std::string& problem_details,
+      std::vector<oai::_3gpp::model::InvalidParam>& invalid_params);
+
   /**
    * @brief Handler for receiving service policy requests to update application
    * session context, as defined in 3GPP TS 29.514 Chapter 4.2.3
@@ -73,6 +82,16 @@ class pcf_policy_authorization {
           app_session_context_update_data_patch,
       oai::_3gpp::model::AppSessionContext& app_session_context,
       std::string& problem_details);
+
+  // As above; on a 400 also returns the offending attributes for the
+  // "invalidParams" of the ProblemDetails [TS 29.500 §5.2.7.2 NOTE 1].
+  policy_auth::status_code mod_app_session_handler(
+      const std::string& app_session_id,
+      const oai::_3gpp::model::AppSessionContextUpdateDataPatch&
+          app_session_context_update_data_patch,
+      oai::_3gpp::model::AppSessionContext& app_session_context,
+      std::string& problem_details,
+      std::vector<oai::_3gpp::model::InvalidParam>& invalid_params);
 
   /**
    * @brief Handler for terminating an application session context, as defined
@@ -124,8 +143,13 @@ class pcf_policy_authorization {
 
  private:
   // The optional Npcf_PolicyAuthorization features this PCF supports, as a
-  // SupportedFeatures bitmask [TS 29.514 §5.8, TS 29.571 §5.2.2].
-  [[nodiscard]] unsigned long long supported_features() const;
+  // SupportedFeatures string [TS 29.514 §5.8, TS 29.571 §5.2.2].
+  [[nodiscard]] std::string get_supported_features() const;
+
+  // True when the AF and this PCF both support feature 18
+  // TimeSensitiveNetworking [TS 29.514 §5.8, TS 29.500 §6.6.2].
+  [[nodiscard]] bool is_tsn_negotiated(
+      const oai::_3gpp::model::AppSessionContextReqData& req) const;
 
   /**
    * @brief Push a decision change through m_applier and, on commit, drive

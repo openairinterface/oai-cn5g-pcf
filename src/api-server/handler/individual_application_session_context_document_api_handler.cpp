@@ -3,8 +3,11 @@
  */
 
 #include "individual_application_session_context_document_api_handler.h"
+#include "InvalidParam.h"
 #include "ProblemDetails.h"
 #include "AppSessionContext.h"
+
+#include <vector>
 
 namespace oai::pcf::api {
 
@@ -109,9 +112,10 @@ individual_application_session_context_document_api_handler::mod_app_session(
   uint16_t http_code;
 
   AppSessionContext app_session_context;
+  std::vector<InvalidParam> invalid_params;
   status_code res = m_pa_service->mod_app_session_handler(
       app_session_id, app_session_context_update_data_patch,
-      app_session_context, problem_description);
+      app_session_context, problem_description, invalid_params);
 
   problem_details.setDetail(problem_description);
 
@@ -129,6 +133,9 @@ individual_application_session_context_document_api_handler::mod_app_session(
       break;
     case status_code::BAD_REQUEST:
       problem_details.setCause(problem_description);
+      // The offending attributes, when known [TS 29.500 §5.2.7.2 NOTE 1].
+      if (!invalid_params.empty())
+        problem_details.setInvalidParams(invalid_params);
       http_code = http_status_code::BAD_REQUEST;
       break;
     case status_code::NOT_FOUND:

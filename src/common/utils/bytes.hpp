@@ -69,6 +69,19 @@ namespace oai::utils::bytes {
   return octets;
 }
 
+/**
+ * @brief The number of octets a valid 3GPP "Bytes" string encodes, from its
+ * length and padding alone (no decoding) [RFC 4648 §4]. For a string that
+ * to_octets() refuses the result is meaningless.
+ */
+[[nodiscard]] inline std::size_t count_octets(const std::string& bytes) {
+  if (bytes.size() < 4) return 0;
+  std::size_t pad = 0;
+  if (bytes[bytes.size() - 1] == '=') ++pad;
+  if (bytes[bytes.size() - 2] == '=') ++pad;
+  return bytes.size() / 4 * 3 - pad;
+}
+
 }  // namespace oai::utils::bytes
 
 #endif  // FILE_BYTES_HPP_SEEN

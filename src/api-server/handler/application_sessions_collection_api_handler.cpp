@@ -3,7 +3,10 @@
  */
 
 #include "application_sessions_collection_api_handler.h"
+#include "InvalidParam.h"
 #include "ProblemDetails.h"
+
+#include <vector>
 #include "logger.hpp"
 #include "api_defs.h"
 
@@ -26,8 +29,9 @@ api_response application_sessions_collection_api_handler::post_app_sessions(
   nlohmann::json json_data;
   uint16_t http_code;
 
+  std::vector<InvalidParam> invalid_params;
   status_code res = m_pa_service->post_app_sessions_handler(
-      app_session_context, app_session_id, problem_description);
+      app_session_context, app_session_id, problem_description, invalid_params);
 
   problem_details.setDetail(problem_description);
 
@@ -47,6 +51,9 @@ api_response application_sessions_collection_api_handler::post_app_sessions(
       break;
     case status_code::BAD_REQUEST:
       problem_details.setCause(problem_description);
+      // The offending attributes, when known [TS 29.500 §5.2.7.2 NOTE 1].
+      if (!invalid_params.empty())
+        problem_details.setInvalidParams(invalid_params);
       http_code = http_status_code::BAD_REQUEST;
       break;
     case status_code::NOT_FOUND:

@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "Arp.h"
+#include "EthFlowDescription.h"
 #include "FlowDirectionRm.h"
 #include "FlowInformation.h"
 #include "MediaComponent.h"
@@ -24,6 +25,7 @@
 #include "bitrate.hpp"
 #include "logger.hpp"
 #include "policy_auth/app_session.hpp"
+#include "policy_auth/tsn_containers.hpp"
 
 namespace oai::pcf::app::policy_auth {
 
@@ -276,12 +278,134 @@ session_ambr_limit find_authorized_session_ambr(
   return tightest;  // both nullopt if no rule carried an AMBR
 }
 
+// The ids of the PCC rule and QosData Policy Authorization derives for media
+// component `med_comp_n` of an app-session: PA-QOS-{id}-{n} and
+// PA-QOS-{id}-qos-{n}, or PA-QOS-{id}-tsn-{n} and PA-QOS-{id}-tsn-qos-{n} for
+// the PCC rule of its TSN QoS [TS 29.512 §4.1.4.2.1].
+struct pa_rule_ids {
+  std::string pcc_rule_id;
+  std::string qos_id;
+};
+
+pa_rule_ids make_pa_rule_ids(
+    const std::string& app_session_id, int32_t med_comp_n, bool tsn) {
+  const std::string prefix =
+      "PA-QOS-" + app_session_id + (tsn ? std::string("-tsn") : std::string());
+  const std::string n = std::to_string(med_comp_n);
+  return {prefix + "-" + n, prefix + "-qos-" + n};
+}
+
+// Erase a PCC rule and its QosData from `decision`, if present. The ledger of
+// the app-session follows from the removals of the committed delta
+// (qos_context::apply_committed_delta).
+void erase_pa_rule(SmPolicyDecision& decision, const pa_rule_ids& ids) {
+  auto pcc_rules = decision.getPccRules();
+  auto qos_decs  = decision.getQosDecs();
+  const std::size_t erased =
+      pcc_rules.erase(ids.pcc_rule_id) + qos_decs.erase(ids.qos_id);
+  if (erased == 0) return;
+  decision.setPccRules(pcc_rules);
+  decision.setQosDecs(qos_decs);
+}
+
+// A media component that carries TSN QoS or TSCAI input, the attributes of
+// feature TimeSensitiveNetworking [TS 29.514 §5.6.2.7].
+template<typename MediaComponentT>
+bool has_tsn_qos(const MediaComponentT& media_component) {
+  return media_component.tsnQosIsSet() || media_component.tscaiInputDlIsSet() ||
+         media_component.tscaiInputUlIsSet();
+}
+
+// Fixed Ethernet flow of a TSN stream, as there is no PCC rule template: the
+// DS-TT MAC as destination, ethType 88B5, PCP 5, DEI 0, VID 100
+// [TS 29.514 §5.6.2.17].
+EthFlowDescription fixed_tsn_eth_flow() {
+  EthFlowDescription eth_flow;
+  eth_flow.setDestMacAddr("02-00-00-00-00-38");
+  eth_flow.setEthType("88B5");
+  eth_flow.setVlanTags({"A064"});
+  return eth_flow;
+}
+
+// Placeholder for qos_deriver::derive_tsn_policy(): the QosData of the QoS
+// reference kTsnQosReference and the Ethernet flow of fixed_tsn_eth_flow().
+// TODO: derive the PCC rule and QoS from the TSN QoS of the request: map the
+// Ethernet flow of the stream (ethfDescs, its PCP to a 5QI) to the
+// ethFlowDescription, and maxTscBurstSize, tscPackDelay and tscPrioLevel to
+// the 5QI, GBR/MBR and priority of the QosData [TS 23.501 §5.28.4, TS 23.502
+// Annex F.2 step 7, TS 29.514 §4.2.2.24, TS 29.513 §7.3.3], and check
+// whether TSCAI input and TSC QoS need a PCC rule at all [TS 29.514
+// §4.2.2.24].
+template<typename MediaComponentT>
+tsn_policy tsn_policy_from_qos_reference(
+    const MediaComponentT& media_component, const std::string& app_session_id,
+    const qos_reference_store& qos_ref_store) {
+  const pa_rule_ids ids =
+      make_pa_rule_ids(app_session_id, media_component.getMedCompN(), true);
+  const std::string& rule_id = ids.pcc_rule_id;
+  const std::string& qos_id  = ids.qos_id;
+
+  // QosData from the operator's QoS reference; without one, constants: 5QI 82
+  // (delay-critical GBR, TS 23.501 §5.7.4) at 1 Mbps
+  QosData qos_data;
+  const std::shared_ptr<const QosData> reference =
+      qos_ref_store.find(kTsnQosReference);
+  if (reference) {
+    qos_data = *reference;
+  } else {
+    qos_data.setR5qi(82);
+    qos_data.setMaxbrUl("1 Mbps");
+    qos_data.setMaxbrDl("1 Mbps");
+    qos_data.setGbrUl("1 Mbps");
+    qos_data.setGbrDl("1 Mbps");
+    qos_data.setArp(derive_arp(media_component));
+  }
+  qos_data.setQosId(qos_id);
+
+  const EthFlowDescription eth_flow = fixed_tsn_eth_flow();
+  FlowInformation flow_info;
+  flow_info.setEthFlowDescription(eth_flow);
+  FlowDirectionRm direction;
+  direction.setEnumValue(
+      FlowDirection_anyOf::eFlowDirection_anyOf::BIDIRECTIONAL);
+  flow_info.setFlowDirection(direction);
+  flow_info.setPacketFilterUsage(true);
+
+  PccRule pcc_rule;
+  pcc_rule.setPccRuleId(rule_id);
+  pcc_rule.setFlowInfos({flow_info});
+  pcc_rule.setRefQosData({qos_id});
+  // The TSCAI input is the AF's, relayed as received.
+  if (media_component.tscaiInputDlIsSet())
+    pcc_rule.setTscaiInputDl(media_component.getTscaiInputDl());
+  if (media_component.tscaiInputUlIsSet())
+    pcc_rule.setTscaiInputUl(media_component.getTscaiInputUl());
+
+  std::string vlan_tags;
+  for (const auto& tag : eth_flow.getVlanTags()) {
+    vlan_tags += (vlan_tags.empty() ? "" : ",") + tag;
+  }
+  Logger::pcf_app().info(fmt::format(
+      "[TSN]: PCC rule + QosData from tsn_policy_from_qos_reference() -> "
+      "Npcf_SMPolicyControl_UpdateNotify (pccRuleId={}, ethType={}, "
+      "vlanTags={}, 5qi={})",
+      rule_id, eth_flow.getEthType(), vlan_tags, qos_data.getR5qi()));
+  Logger::pcf_app().debug(fmt::format(
+      "derive_tsn_policy: QosData '{}' from {}", qos_id,
+      reference ? fmt::format("QoS reference {}", kTsnQosReference) :
+                  std::string("constants")));
+
+  return {pcc_rule, qos_data};
+}
+
 }  // namespace
 
 qos_deriver::qos_deriver(
     const qos_reference_store& qos_ref_store,
-    const operator_qos_policy& op_policy)
-    : m_qos_ref_store(qos_ref_store), m_op_policy(op_policy) {}
+    const operator_qos_policy& op_policy, bool time_sensitive_networking)
+    : m_qos_ref_store(qos_ref_store),
+      m_op_policy(op_policy),
+      m_time_sensitive_networking(time_sensitive_networking) {}
 
 // Extract and process the QoS requirements of one MediaComponent, orchestrating
 // QosData creation, QoS characteristics and monitoring [TS 29.513 §7.3.3].
@@ -291,6 +415,23 @@ handler_result qos_deriver::handle_qos_requirements(
     SmPolicyDecision& decision, qos_context& qos_ctx) {
   Logger::pcf_app().info(fmt::format(
       "Handling QoS requirements for app-session {}", app_session_id));
+
+  if (m_time_sensitive_networking) {
+    const int32_t med_comp_n = media_component.getMedCompN();
+    if (has_tsn_qos(media_component)) {
+      // One PCC rule for the TSN flow [TS 23.502 Annex F.2 step 7], instead of
+      // the generic derivation's IP filter [TS 29.512 §5.6.2.14]
+      handler_result tsn =
+          add_tsn_policy(media_component, app_session_id, decision, qos_ctx);
+      if (tsn.problem_details.has_value()) return tsn;
+      erase_pa_rule(
+          decision, make_pa_rule_ids(app_session_id, med_comp_n, false));
+      setup_qos_monitoring(decision);
+      return handler_result{.status = status_code::OK};
+    }
+    // A media component without TSN QoS (any more) keeps no TSN rule.
+    erase_pa_rule(decision, make_pa_rule_ids(app_session_id, med_comp_n, true));
+  }
 
   QosData derived_qos_data;
   handler_result result = create_qos_data_from_media_component(
@@ -307,6 +448,64 @@ handler_result qos_deriver::handle_qos_requirements(
   Logger::pcf_app().debug(fmt::format(
       "QoS requirements for app-session {} handled successfully",
       app_session_id));
+  return handler_result{.status = status_code::OK};
+}
+
+// See qos_deriver.hpp for the contract.
+template<typename MediaComponentT>
+handler_result qos_deriver::add_tsn_policy(
+    const MediaComponentT& media_component, const std::string& app_session_id,
+    SmPolicyDecision& decision, qos_context& qos_ctx) const {
+  tsn_policy derived;
+  handler_result result =
+      derive_tsn_policy(media_component, app_session_id, derived);
+  if (result.problem_details.has_value()) return result;
+
+  // TSCAI input applies only if the SMF negotiated TimeSensitiveNetworking on
+  // N7 [TS 29.512 §5.6.2.6, TS 29.500 §6.6.2].
+  if (!is_tsn_negotiated_with_smf(decision)) {
+    derived.pcc_rule.unsetTscaiInputDl();
+    derived.pcc_rule.unsetTscaiInputUl();
+  }
+  const std::string rule_id = derived.pcc_rule.getPccRuleId();
+  const std::string qos_id  = derived.qos_data.getQosId();
+
+  // Precedence from the same allocator as every other PA-derived PCC rule
+  // [TS 29.512 §4.1.4.2.1, §5.6.2.6 NOTE 4; TS 23.503 §6.3.1].
+  auto pcc_rules = decision.getPccRules();
+  const std::optional<int32_t> precedence =
+      allocate_pa_rule_precedence(pcc_rules, rule_id);
+  if (!precedence) {
+    Logger::pcf_app().error(fmt::format(
+        "[TSN]: app-session {}: no PCC rule precedence left in {}..{} for {} "
+        "[TS 29.512 §5.6.2.6]",
+        app_session_id, kPaRulePrecedenceFirst, kPaRulePrecedenceLast,
+        rule_id));
+    return {
+        .status          = status_code::FORBIDDEN,
+        .problem_details = kCauseRequestedServiceNotAuthorized};
+  }
+  derived.pcc_rule.setPrecedence(*precedence);
+  pcc_rules.insert_or_assign(rule_id, derived.pcc_rule);
+  decision.setPccRules(pcc_rules);
+  auto qos_decs = decision.getQosDecs();
+  qos_decs.insert_or_assign(qos_id, derived.qos_data);
+  decision.setQosDecs(qos_decs);
+
+  qos_ctx.record_qos_flow(qos_id);
+  qos_ctx.record_pcc_rule(
+      rule_id, static_cast<uint32_t>(*precedence), {qos_id});
+  create_qos_characteristics(derived.qos_data, decision);
+  return handler_result{.status = status_code::OK};
+}
+
+// See qos_deriver.hpp for the contract.
+template<typename MediaComponentT>
+handler_result qos_deriver::derive_tsn_policy(
+    const MediaComponentT& media_component, const std::string& app_session_id,
+    tsn_policy& out_tsn_policy) const {
+  out_tsn_policy = tsn_policy_from_qos_reference(
+      media_component, app_session_id, m_qos_ref_store);
   return handler_result{.status = status_code::OK};
 }
 
@@ -342,10 +541,9 @@ handler_result qos_deriver::create_qos_data_from_media_component(
   //      each is scoped to its own optional feature rather than stated as a
   //      general rule.
   const int32_t med_comp_n = media_component.getMedCompN();
-  const std::string qos_id =
-      "PA-QOS-" + app_session_id + "-qos-" + std::to_string(med_comp_n);
-  const std::string rule_id =
-      "PA-QOS-" + app_session_id + "-" + std::to_string(med_comp_n);
+  const pa_rule_ids ids = make_pa_rule_ids(app_session_id, med_comp_n, false);
+  const std::string& qos_id  = ids.qos_id;
+  const std::string& rule_id = ids.pcc_rule_id;
   Logger::pcf_app().debug(fmt::format(
       "Deriving QoS: qosId='{}', pccRuleId='{}' (medCompN={})", qos_id, rule_id,
       med_comp_n));
@@ -857,17 +1055,12 @@ handler_result qos_deriver::apply_media_component_patch(
         !merged_it->second.medSubCompsIsSet();
     if (component_removed || last_sub_component_removed) {
       // The ledger removal is deferred -- apply_committed_delta() reconciles
-      // it post-commit from the removals in the committed delta.
-      const std::string qos_id =
-          "PA-QOS-" + app_session_id + "-qos-" + std::to_string(med_comp_n);
-      const std::string rule_id =
-          "PA-QOS-" + app_session_id + "-" + std::to_string(med_comp_n);
-      auto pcc_rules = decision.getPccRules();
-      auto qos_decs  = decision.getQosDecs();
-      pcc_rules.erase(rule_id);
-      qos_decs.erase(qos_id);
-      decision.setPccRules(pcc_rules);
-      decision.setQosDecs(qos_decs);
+      // it post-commit from the removals in the committed delta. The TSN rule
+      // of the component, if any, goes with it.
+      erase_pa_rule(
+          decision, make_pa_rule_ids(app_session_id, med_comp_n, false));
+      erase_pa_rule(
+          decision, make_pa_rule_ids(app_session_id, med_comp_n, true));
       qos_flow_processed = true;
       continue;
     }
@@ -901,8 +1094,11 @@ handler_result qos_deriver::apply_media_component_patch(
     // Modify / add, only when the PATCH touches this component's QoS. The
     // deterministic medCompN-keyed ids make re-deriving overwrite the existing
     // flow in place or install a new one [TS 29.513 §7.3.3].
+    const bool patch_has_tsn_qos =
+        m_time_sensitive_networking && has_tsn_qos(patch_component);
     if (patch_component.qosReferenceIsSet() ||
-        patch_component.medSubCompsIsSet() || patch_has_individual_qos) {
+        patch_component.medSubCompsIsSet() || patch_has_individual_qos ||
+        patch_has_tsn_qos) {
       handler_result r = handle_qos_requirements(
           merged_it->second, app_session_id, decision, qos_ctx);
       if (r.problem_details.has_value()) return r;
@@ -912,6 +1108,16 @@ handler_result qos_deriver::apply_media_component_patch(
   return {.status = status_code::OK};
 }
 
+template handler_result qos_deriver::add_tsn_policy<MediaComponent>(
+    const MediaComponent&, const std::string&, SmPolicyDecision&,
+    qos_context&) const;
+template handler_result qos_deriver::add_tsn_policy<MediaComponentRm>(
+    const MediaComponentRm&, const std::string&, SmPolicyDecision&,
+    qos_context&) const;
+template handler_result qos_deriver::derive_tsn_policy<MediaComponent>(
+    const MediaComponent&, const std::string&, tsn_policy&) const;
+template handler_result qos_deriver::derive_tsn_policy<MediaComponentRm>(
+    const MediaComponentRm&, const std::string&, tsn_policy&) const;
 template handler_result qos_deriver::handle_qos_requirements<MediaComponent>(
     const MediaComponent&, const std::string&, SmPolicyDecision&, qos_context&);
 template handler_result qos_deriver::handle_qos_requirements<MediaComponentRm>(

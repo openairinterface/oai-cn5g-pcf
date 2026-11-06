@@ -31,6 +31,7 @@
 #include "sm_policy/pcf_smpc_status_code.hpp"
 #include "sm_policy/smf_notify_outcome.hpp"
 #include "sm_policy/individual_sm_association.hpp"
+#include "sm_policy/pending_tsn_containers.hpp"
 #include "sm_policy/retry_drain_queue.hpp"
 #include "sm_policy_delta.hpp"
 #include "uint_generator.hpp"
@@ -69,7 +70,11 @@ class pcf_smpc {
       // The SMF-notify send seam. Empty
       // (the default) binds to the real http_client_inst global at
       // construction; tests inject a fake returning canned responses.
-      http_send_fn http_send = {});
+      http_send_fn http_send = {},
+      // pcf.support_features.time_sensitive_networking: negotiate
+      // TimeSensitiveNetworking with the SMF and relay the TSN containers
+      // [TS 29.512 §4.2.3.23, §5.8].
+      bool time_sensitive_networking = false);
   pcf_smpc(pcf_smpc const&)       = delete;
   void operator=(pcf_smpc const&) = delete;
 
@@ -169,6 +174,13 @@ class pcf_smpc {
   // The SMF-notify send seam (constructor-bound; see http_send_fn above).
   http_send_fn m_http_send;
 
+  // pcf.support_features.time_sensitive_networking (constructor-bound).
+  bool m_time_sensitive_networking;
+
+  // One-shot TSN containers per committed version, until its notify is
+  // answered for good or its retry is given up (cleared with it).
+  oai::pcf::app::sm_policy::pending_tsn_containers m_pending_tsn_containers;
+
   // Drains due entries from m_retry_drain_queue: re-fetches each association's
   // live decision + context under lock immediately before the attempt
   // (never resend a frozen snapshot), notifies off-lock [CP.22],
@@ -189,11 +201,14 @@ class pcf_smpc {
   // release the lock before this blocking SMF round-trip [CP.22]. `outcome`
   // carries the TS 29.512 Table 5.7.3-2 classification (permanent/temporary/
   // transport-ambiguous/etc.) that `status_code` alone can't express.
+  // `tsn_containers` are the one-shot TSN containers of the notified commit,
+  // added to this notify only [TS 29.512 §4.2.3.23].
   sm_policy::status_code send_sm_policy_control_update_notify(
       const oai::_3gpp::model::SmPolicyContextData& context,
       const std::shared_ptr<const oai::_3gpp::model::SmPolicyDecision>&
           decision,
-      sm_policy::smf_notify_outcome& outcome);
+      sm_policy::smf_notify_outcome& outcome,
+      const oai::pcf::app::tsn_containers& tsn_containers);
 
   void handle_session_binding_request(
       const std::optional<std::string>& ipv4,
