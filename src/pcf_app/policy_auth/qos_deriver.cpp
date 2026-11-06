@@ -571,28 +571,13 @@ handler_result qos_deriver::create_qos_data_from_media_component(
     // ARP at PCC-rule level [TS 29.513 Table 7.3.3-2].
     qos_data.setArp(derive_arp(media_component));
 
-    // Maximum Packet Loss Rate is authorized only for 5QI=1 flows
-    // [TS 29.512 §4.2.6.6.2].
-    if (r5qi == 1) {
-      if (media_component.maxPacketLossRateUlIsSet() ||
-          media_component.maxPacketLossRateDlIsSet()) {
-        Logger::pcf_app().debug(
-            "Authorizing requested maximum packet loss values because the "
-            "derived QoS is 5QI 1.");
-      }
-      if (media_component.maxPacketLossRateUlIsSet())
-        qos_data.setMaxPacketLossRateUl(
-            media_component.getMaxPacketLossRateUl());
-      if (media_component.maxPacketLossRateDlIsSet())
-        qos_data.setMaxPacketLossRateDl(
-            media_component.getMaxPacketLossRateDl());
-    } else if (
-        media_component.maxPacketLossRateUlIsSet() ||
+    // No maxPacketLossRateUl/Dl: RAN-Support-Info is not supported
+    // [TS 29.512 §4.2.6.6.2, TS 29.500 §6.6.2]
+    if (media_component.maxPacketLossRateUlIsSet() ||
         media_component.maxPacketLossRateDlIsSet()) {
-      Logger::pcf_app().debug(fmt::format(
-          "Ignoring requested maximum packet loss values because the derived "
-          "QoS is 5QI {}. Packet loss is only signalled for 5QI 1.",
-          r5qi));
+      Logger::pcf_app().debug(
+          "Ignoring the requested maximum packet loss rates: "
+          "RAN-Support-Info is not supported");
     }
   } else {
     // QoS came from the operator-preconfigured qosReference set; the request's

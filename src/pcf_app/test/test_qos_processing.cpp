@@ -2240,17 +2240,31 @@ TEST(
 }
 
 /*
- * Deferred: 3GPP TS 29.512 §4.2.6.6.2
- * Packet-loss authorization for 5QI 1.
+ * 3GPP TS 29.512 §4.2.6.6.2
+ * Maximum packet loss rate, a RAN-Support-Info attribute.
  */
 
-// TS 29.512 §4.2.6.6.2: maximum packet loss rate shall only be signalled when
-// the authorized QoS corresponds to 5QI 1 and that value is explicitly derived.
-TEST(
-    QosDataGeneration,
-    DISABLED_AuthorizesMaxPacketLossOnlyForAuthorized5qiOne) {
-  GTEST_SKIP() << "Blocked: the current derivation path does not produce an "
-                  "executable 5QI=1 authorization scenario";
+// TS 29.512 §4.2.6.6.2, TS 29.500 §6.6.2: maxPacketLossRateUl/Dl are sent only
+// with RAN-Support-Info, which this PCF does not support.
+TEST(QosDataGeneration, MaxPacketLossRatesAreNotAuthorized) {
+  MediaComponent mc;
+  mc.setMaxPacketLossRateUl(10);
+  mc.setMaxPacketLossRateDl(10);
+  SmPolicyDecision decision;
+  qos_context qos_ctx;
+  fake_qos_reference_store store;
+  operator_qos_policy op_policy;
+  qos_deriver deriver(store, op_policy);
+  QosData out;
+  ASSERT_FALSE(
+      deriver
+          .create_qos_data_from_media_component(mc, "s", decision, qos_ctx, out)
+          .problem_details.has_value());
+
+  EXPECT_FALSE(out.maxPacketLossRateUlIsSet());
+  EXPECT_FALSE(out.maxPacketLossRateDlIsSet());
+  EXPECT_FALSE(only_qos_data(decision).maxPacketLossRateUlIsSet());
+  EXPECT_FALSE(only_qos_data(decision).maxPacketLossRateDlIsSet());
 }
 
 /*
