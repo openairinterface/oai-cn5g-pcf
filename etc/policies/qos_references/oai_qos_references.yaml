@@ -24,7 +24,8 @@
 #   packetDelayBudget  int   ms       (used when 5qi is non-standardized)
 #   packetErrorRate    str   e.g. "1E-6"
 #   qnc                bool  QoS Notification Control
-#   maxPacketLossRateUl/Dl int 0..1000 (authorized only for 5QI=1)
+#   maxPacketLossRateUl/Dl  do not set: sent only with RAN-Support-Info, which
+#                           this PCF does not support (TS 29.512 §5.6.2.8, §5.8)
 # -----------------------------------------------------------------------------
 
 # GBR conversational/live video. 5QI 2 is a standardized GBR value
