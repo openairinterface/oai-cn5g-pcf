@@ -253,3 +253,65 @@ TEST(SessionAuthorization, IntoIsNoopWhenNoSubscription) {
 
   EXPECT_TRUE(decision.getSessRules().empty());
 }
+
+TEST(SessionAuthorization, ClampsOverflowingSubscribedSessionAmbr) {
+  const auto context = context_with_session_ambr(
+      "4503599627370496 Tbps", "4503599627370496 Tbps");
+
+  operator_qos_policy op_policy;
+  op_policy.max_session_ambr_ul_bps = 100000000ULL;
+  op_policy.max_session_ambr_dl_bps = 100000000ULL;
+
+  const auto rule = authorize_session_rule(context, "assoc-1", op_policy);
+
+  ASSERT_TRUE(rule.authSessAmbrIsSet());
+  const Ambr authorized = rule.getAuthSessAmbr();
+  EXPECT_EQ(to_bps(authorized.getUplink()), 100000000ULL);
+  EXPECT_EQ(to_bps(authorized.getDownlink()), 100000000ULL);
+}
+
+TEST(SessionAuthorization, ClampsOverflowingAmbrToTightestCap) {
+  auto context = context_with_session_ambr(
+      "4503599627370496 Tbps", "4503599627370496 Tbps");
+
+  oai::_3gpp::model::VplmnQos vplmn;
+  vplmn.setSessionAmbr(make_ambr("50 Mbps", "150 Mbps"));
+  context.setVplmnQos(vplmn);
+
+  operator_qos_policy op_policy;
+  op_policy.max_session_ambr_ul_bps = 100000000ULL;
+  op_policy.max_session_ambr_dl_bps = 100000000ULL;
+
+  const auto rule = authorize_session_rule(context, "assoc-1", op_policy);
+
+  ASSERT_TRUE(rule.authSessAmbrIsSet());
+  const Ambr authorized = rule.getAuthSessAmbr();
+  EXPECT_EQ(to_bps(authorized.getUplink()), 50000000ULL);
+  EXPECT_EQ(to_bps(authorized.getDownlink()), 100000000ULL);
+}
+
+TEST(SessionAuthorization, ClampsOverflowingAmbrToVplmnCapOnly) {
+  auto context = context_with_session_ambr(
+      "4503599627370496 Tbps", "4503599627370496 Tbps");
+
+  oai::_3gpp::model::VplmnQos vplmn;
+  vplmn.setSessionAmbr(make_ambr("50 Mbps", "80 Mbps"));
+  context.setVplmnQos(vplmn);
+
+  const auto rule = authorize_session_rule(context, "assoc-1", {});
+
+  const Ambr authorized = rule.getAuthSessAmbr();
+  EXPECT_EQ(to_bps(authorized.getUplink()), 50000000ULL);
+  EXPECT_EQ(to_bps(authorized.getDownlink()), 80000000ULL);
+}
+
+TEST(SessionAuthorization, PreservesOverflowingAmbrWithoutCaps) {
+  const std::string rate = "4503599627370496 Tbps";
+  const auto context     = context_with_session_ambr(rate, rate);
+
+  const auto rule = authorize_session_rule(context, "assoc-1", {});
+
+  const Ambr authorized = rule.getAuthSessAmbr();
+  EXPECT_EQ(authorized.getUplink(), rate);
+  EXPECT_EQ(authorized.getDownlink(), rate);
+}

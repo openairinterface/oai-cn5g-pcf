@@ -6,6 +6,7 @@
 #define FILE_BITRATE_HPP_SEEN
 
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <regex>
 #include <string>
@@ -36,12 +37,16 @@ inline constexpr uint64_t kTbps = 1000ULL * 1000ULL * 1000ULL * 1000ULL;
 /**
  * @brief Parse a 3GPP BitRate string to bits-per-second.
  * @return the value in bps, or std::nullopt if the string is not a valid
- *         BitRate (empty, malformed, or unknown unit).
+ *         BitRate (empty, malformed, unknown unit, or out of range).
+ *         The overflow flag distinguishes out-of-range values from
+ *         malformed input.
  *
  * Accepts an optional single space and a decimal fraction, e.g. "10 Mbps",
  * "10Mbps", "10.5 Mbps" (= 10 500 000 bps). Matches BANDWIDTH_VALIDATION_REGEX.
  */
-inline std::optional<uint64_t> to_bps(const std::string& bitrate) {
+inline std::optional<uint64_t> to_bps(
+    const std::string& bitrate, bool& overflow) {
+  overflow = false;
   // (^\d+(\.\d+)?) ?(bps|Kbps|Mbps|Gbps|Tbps)$  -- same shape as the model's
   // BANDWIDTH_VALIDATION_REGEX in model/common_model/Helpers.h.
   static const std::regex kRe(
@@ -65,27 +70,49 @@ inline std::optional<uint64_t> to_bps(const std::string& bitrate) {
     multiplier = kTbps;
   }
 
-  uint64_t bps = 0;
-  // Integer part.
-  try {
-    bps = std::stoull(m[1].str()) * multiplier;
-  } catch (const std::exception&) {
-    return std::nullopt;  // overflow / out of range
+  constexpr uint64_t max_bps = std::numeric_limits<uint64_t>::max();
+  const uint64_t max_integer = max_bps / multiplier;
+
+  // Check the integer part before multiplying by the unit.
+  uint64_t integer = 0;
+  for (char c : m[1].str()) {
+    const uint64_t digit = static_cast<uint64_t>(c - '0');
+    if (integer > max_integer / 10 ||
+        (integer == max_integer / 10 && digit > max_integer % 10)) {
+      overflow = true;
+      return std::nullopt;
+    }
+    integer = integer * 10 + digit;
   }
 
-  // Optional fractional part: interpret ".<digits>" as digits/10^n of a unit.
+  uint64_t bps = integer * multiplier;
+
+  // Units are powers of ten. Only digits contributing whole bps
+  // need to be evaluated; smaller fractional values are truncated.
   if (m[2].matched) {
-    const std::string frac = m[2].str();
-    // fractional bps = frac_value * multiplier / 10^frac.length()
-    uint64_t denom = 1;
-    for (size_t i = 0; i < frac.size(); ++i) denom *= 10ULL;
-    // Split to keep precision within uint64: (frac * multiplier) may be large.
-    // multiplier is at most 1e12 and frac < denom, so frac*multiplier fits.
-    const uint64_t frac_value = std::stoull(frac);
-    bps += (frac_value * multiplier) / denom;
+    uint64_t place          = multiplier / 10;
+    uint64_t fractional_bps = 0;
+
+    for (char c : m[2].str()) {
+      if (place == 0) break;
+      fractional_bps += static_cast<uint64_t>(c - '0') * place;
+      place /= 10;
+    }
+
+    if (fractional_bps > max_bps - bps) {
+      overflow = true;
+      return std::nullopt;
+    }
+
+    bps += fractional_bps;
   }
 
   return bps;
+}
+
+inline std::optional<uint64_t> to_bps(const std::string& bitrate) {
+  bool overflow = false;
+  return to_bps(bitrate, overflow);
 }
 
 /**
