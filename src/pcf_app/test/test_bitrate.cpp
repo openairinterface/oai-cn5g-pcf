@@ -82,3 +82,55 @@ TEST(BitrateSum, ReturnsNulloptWhenBothAbsent) {
   EXPECT_FALSE(sum(std::nullopt, std::nullopt).has_value());
   EXPECT_FALSE(sum(std::string("garbage"), std::nullopt).has_value());
 }
+
+TEST(Bitrate, RejectsIntegerMultiplicationOverflow) {
+  EXPECT_FALSE(to_bps("4503599627370496 Tbps").has_value());
+  EXPECT_FALSE(to_bps("18446744073709552 Kbps").has_value());
+}
+
+TEST(Bitrate, HandlesUint64Boundary) {
+  EXPECT_EQ(to_bps("18446744073709551615 bps"), 18446744073709551615ULL);
+  EXPECT_FALSE(to_bps("18446744073709551616 bps").has_value());
+}
+
+TEST(Bitrate, ParsesLongFractionWithoutThrowing) {
+  EXPECT_EQ(to_bps("1.12345678901234567890123456789 Mbps"), 1123456ULL);
+}
+
+TEST(Bitrate, ParsesFractionWithoutMultiplicationOverflow) {
+  EXPECT_EQ(to_bps("0.999999999999 Tbps"), 999999999999ULL);
+}
+
+TEST(Bitrate, RejectsIntegerAndFractionOverflow) {
+  EXPECT_FALSE(to_bps("18446744073709551.616 Kbps").has_value());
+}
+
+TEST(Bitrate, AcceptsLargestRepresentableFractionalValue) {
+  EXPECT_EQ(to_bps("18446744073709551.615 Kbps"), 18446744073709551615ULL);
+}
+
+TEST(Bitrate, DistinguishesOverflowFromMalformedInput) {
+  bool overflow = false;
+
+  EXPECT_FALSE(to_bps("18446744073709551616 bps", overflow));
+  EXPECT_TRUE(overflow);
+
+  EXPECT_FALSE(to_bps("4503599627370496 Tbps", overflow));
+  EXPECT_TRUE(overflow);
+
+  EXPECT_FALSE(to_bps("invalid bitrate", overflow));
+  EXPECT_FALSE(overflow);
+
+  EXPECT_EQ(to_bps("10 Mbps", overflow), 10000000ULL);
+  EXPECT_FALSE(overflow);
+}
+
+TEST(Bitrate, TruncatesSubBpsFractions) {
+  EXPECT_EQ(to_bps("0.999999999999999999999 bps"), 0ULL);
+  EXPECT_EQ(to_bps("1.23456789 Kbps"), 1234ULL);
+  EXPECT_EQ(to_bps("0.000000000001 Tbps"), 1ULL);
+}
+
+TEST(Bitrate, AcceptsLeadingZeros) {
+  EXPECT_EQ(to_bps("000000000000000000000000001.5 Mbps"), 1500000ULL);
+}
