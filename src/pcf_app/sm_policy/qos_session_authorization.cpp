@@ -32,20 +32,28 @@ namespace {
 std::string clamp_bitrate(
     const std::string& subscribed, const std::optional<uint64_t>& op_cap_bps,
     const std::optional<std::string>& vplmn_cap) {
+  bool overflow = false;
   const std::optional<uint64_t> sub_bps =
-      oai::utils::bitrate::to_bps(subscribed);
-  if (!sub_bps) return subscribed;  // unparseable subscribed value: leave as-is
+      oai::utils::bitrate::to_bps(subscribed, overflow);
 
-  uint64_t effective = *sub_bps;
-  if (op_cap_bps) effective = std::min(effective, *op_cap_bps);
-  if (vplmn_cap) {
-    if (const std::optional<uint64_t> v =
-            oai::utils::bitrate::to_bps(*vplmn_cap))
-      effective = std::min(effective, *v);
+  // Preserve the existing handling of malformed subscribed values.
+  if (!sub_bps && !overflow) return subscribed;
+
+  std::optional<uint64_t> effective = sub_bps;
+
+  if (op_cap_bps) {
+    effective = effective ? std::min(*effective, *op_cap_bps) : *op_cap_bps;
   }
 
-  if (effective == *sub_bps) return subscribed;  // no clamp: preserve original
-  return oai::utils::bitrate::from_bps(effective);
+  if (vplmn_cap) {
+    if (const std::optional<uint64_t> v =
+            oai::utils::bitrate::to_bps(*vplmn_cap)) {
+      effective = effective ? std::min(*effective, *v) : *v;
+    }
+  }
+
+  if (!effective || (sub_bps && *effective == *sub_bps)) return subscribed;
+  return oai::utils::bitrate::from_bps(*effective);
 }
 
 }  // namespace
